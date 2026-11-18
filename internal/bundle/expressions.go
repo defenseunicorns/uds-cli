@@ -184,17 +184,23 @@ func materializeFileCallExpressions(src []byte, filename string, evalCtx *hcl.Ev
 }
 
 func valueTokens(value cty.Value) hclwrite.Tokens {
-	value, marks := value.Unmark()
+	return valueTokensWithNumber(value, hclwrite.TokensForValue)
+}
+
+func valueTokensWithNumber(marked cty.Value, numberTokens func(cty.Value) hclwrite.Tokens) hclwrite.Tokens {
+	value, _ := marked.Unmark()
 	var tokens hclwrite.Tokens
 	switch {
 	case value.IsNull():
 		tokens = hclwrite.TokensForValue(value)
+	case value.Type() == cty.Number:
+		tokens = numberTokens(value)
 	case value.Type().IsObjectType() || value.Type().IsMapType():
 		var parts []hclwrite.ObjectAttrTokens
 		it := value.ElementIterator()
 		for it.Next() {
 			key, elem := it.Element()
-			parts = append(parts, hclwrite.ObjectAttrTokens{Name: hclwrite.TokensForValue(key), Value: valueTokens(elem)})
+			parts = append(parts, hclwrite.ObjectAttrTokens{Name: hclwrite.TokensForValue(key), Value: valueTokensWithNumber(elem, numberTokens)})
 		}
 		tokens = hclwrite.TokensForObject(parts)
 	case value.Type().IsTupleType() || value.Type().IsListType() || value.Type().IsSetType():
@@ -202,14 +208,18 @@ func valueTokens(value cty.Value) hclwrite.Tokens {
 		it := value.ElementIterator()
 		for it.Next() {
 			_, elem := it.Element()
-			parts = append(parts, valueTokens(elem))
+			parts = append(parts, valueTokensWithNumber(elem, numberTokens))
 		}
 		tokens = hclwrite.TokensForTuple(parts)
 	default:
 		tokens = hclwrite.TokensForValue(value)
 	}
-	if _, ok := marks[sensitiveMark]; ok {
-		tokens = hclwrite.TokensForFunctionCall("sensitive", tokens)
+	return markValueTokens(marked, tokens)
+}
+
+func markValueTokens(value cty.Value, tokens hclwrite.Tokens) hclwrite.Tokens {
+	if value.HasMark(sensitiveMark) {
+		return hclwrite.TokensForFunctionCall("sensitive", tokens)
 	}
 	return tokens
 }
