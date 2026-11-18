@@ -259,6 +259,32 @@ signature_verification {
 
 The path must identify an existing regular UTF-8 file. Missing files, directories, and invalid UTF-8 cause config evaluation to fail.
 
+## Render a static configuration
+
+`uds bundle dev config render <config.uds.hcl>` evaluates a consumer configuration and outputs static HCL without deploying a bundle. It resolves supported expressions, including `file()`. It resolves relative `file()` paths from the input configuration file's directory and embeds the referenced contents. It leaves ordinary path strings, such as `options.tmp_dir` and `options.uds_cache`, unchanged. Check that those paths are suitable for the environment where you use the rendered file.
+
+The output preserves the fields present in the input without adding operation defaults. An omitted `variables` attribute remains omitted, while `variables = {}` remains present. Invalid HCL, unrecognized fields, and invalid option values cause the command to fail. If `options.tmp_dir` is non-empty, it must exist when you render the file; a relative path is checked against the current working directory. Rendering does not fully validate signature policy for a particular operation; that validation occurs when the operation uses the policy.
+
+To limit expansion during rendering, the command rejects numeric literals and evaluated attributes with a binary exponent magnitude or precision greater than 4096 bits. It checks literals and literal index keys even in branches that are not selected. This limit does not apply to intermediate conversions within HCL expressions. Rendering fails rather than rounding a variable number that cannot be represented exactly by an HCL numeric literal. For structured fields, rendering writes the type and value the config parser produces, such as `concurrency = 2` for an input of `concurrency = "2"`.
+
+Given an existing `./config.uds.hcl` and any files it references, print the rendered HCL to standard output:
+
+```bash
+CLI_FEATURES=NextMode=true uds bundle dev config render ./config.uds.hcl
+```
+
+To write to a separate file, use `--output-file`. The command stages and publishes the file in the resolved output directory with mode `0600` (owner read/write). Add `--force` to replace an existing regular output file. The command rejects an output file that refers to the input file or is itself a symbolic link, even with `--force`. Use a directory that other processes cannot modify while the command runs; path checks cannot prevent concurrent changes before replacement.
+
+Without `--force`, the filesystem must support hard links. If the link fails, the command leaves the destination untouched rather than writing directly to it. If publication succeeds but the temporary name cannot be removed, the command succeeds and warns on standard error.
+
+```bash
+CLI_FEATURES=NextMode=true uds bundle dev config render ./config.uds.hcl --output-file ./rendered-config.uds.hcl
+```
+
+> [!WARNING]
+> Rendered output can contain secrets, including contents inlined by `file()`. Protect the output file and avoid exposing standard output in logs or pipelines.
+> Rendering preserves `sensitive()` marks for later use by UDS, but those marks do not encrypt or mask values in the output file.
+
 ## Command consumers
 
 These settings apply to the following bundle commands.
