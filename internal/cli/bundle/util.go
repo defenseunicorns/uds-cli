@@ -269,6 +269,7 @@ func toInternalConfig(cfg *bundle.UDSBundleConfig) *bundleinternal.UDSBundleConf
 		Options:               toInternalOptions(cfg.Options),
 		SignatureVerification: toInternalVerificationPolicy(cfg.SignatureVerification),
 		Variables:             toInternalVariables(cfg.Variables),
+		SensitiveVariables:    cfg.SensitiveVariables,
 	}
 }
 
