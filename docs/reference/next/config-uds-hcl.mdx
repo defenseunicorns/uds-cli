@@ -90,15 +90,15 @@ options {
 ### Zarf init options
 
 Use the optional `options.zarf_init` block to customize Zarf initialization. `bundle deploy` and `bundle dev deploy` apply the same settings to every Zarf init package in the bundle, other packages do not receive these settings.
-For example, to initialize with an external registry, replace the address and username below and create `secrets/registry-password.txt` relative to `config.uds.hcl`.
+For example, to initialize with an external registry, replace the address and username below and create `secrets/registry-password.txt` relative to `config.uds.hcl`. Zarf uses the push credentials for pulls when separate pull credentials are omitted.
 
 ```hcl title="config.uds.hcl"
 options {
   zarf_init {
     registry_mode          = "external"
     registry_url           = "registry.example.com:5000"
-    registry_pull_username = "zarf-pull"
-    registry_pull_password = file("secrets/registry-password.txt")
+    registry_push_username = "zarf-push"
+    registry_push_password = sensitive(file("secrets/registry-password.txt"))
   }
 }
 ```
