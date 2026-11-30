@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -251,7 +253,11 @@ func TestDisassembleRejectsNonUTF8FilenamesWithoutPublishingOutput(t *testing.T)
 	assetDir := filepath.Join(sourceDir, "payload.txt")
 	require.NoError(t, os.Remove(assetDir))
 	require.NoError(t, os.Mkdir(assetDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(assetDir, "non-utf8-\xff"), []byte("text\n"), 0o600))
+	err := os.WriteFile(filepath.Join(assetDir, "non-utf8-\xff"), []byte("text\n"), 0o600)
+	if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+		t.Skipf("test filesystem does not support non-UTF-8 filenames: %v", err)
+	}
+	require.NoError(t, err)
 	pkgLayout := assembleTestPackage(t, sourceDir, load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
 	t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
 	archivePath, err := pkgLayout.Archive(t.Context(), t.TempDir(), 0)
@@ -421,12 +427,26 @@ func TestZarfPackageSchemaChangesRequireDisassemblyReview(t *testing.T) {
 
 func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		unversioned bool
-		wantVersion string
+		name             string
+		unversioned      bool
+		wantVersion      string
+		metadataOverride string
+		diffError        string
 	}{
 		{name: "versioned", wantVersion: "1.0.0-disassembled"},
 		{name: "unversioned", unversioned: true, wantVersion: "disassembled"},
+		{
+			name:             "released metadata without baseline",
+			wantVersion:      "1.0.0-disassembled",
+			metadataOverride: `{"formatVersion":"v1alpha1","architecture":"amd64","flavor":"offline"}`,
+			diffError:        "has no diff baseline",
+		},
+		{
+			name:             "current metadata with invalid baseline",
+			wantVersion:      "1.0.0-disassembled",
+			metadataOverride: `{"formatVersion":"v1alpha2","architecture":"amd64","flavor":"offline","packageDigest":"invalid","files":null}`,
+			diffError:        "invalid source package digest",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sourceDir := copyFixture(t, "flavored")
@@ -462,6 +482,13 @@ func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 			assert.Equal(t, "amd64", metadata.Architecture)
 			assert.Equal(t, "offline", metadata.Flavor)
 			assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
+			if tc.metadataOverride != "" {
+				require.NoError(t, root.RemoveAll(disassemblyMetadataDir+"/"+baselineDir))
+				require.NoError(t, root.WriteFile(disassemblyMetadataDir+"/"+disassemblyMetadataFile, []byte(tc.metadataOverride+"\n"), helpers.ReadWriteUser))
+				diff, err := Diff(t.Context(), outputDir)
+				require.ErrorContains(t, err, tc.diffError)
+				assert.Equal(t, DiffResult{}, diff)
+			}
 
 			result, err := Reassemble(t.Context(), ReassembleOptions{PackageOptions: testPackageOptions(t), SourceDir: outputDir, Output: t.TempDir()})
 			require.NoError(t, err)

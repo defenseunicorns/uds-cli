@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/defenseunicorns/uds-cli/internal/cli/terminal"
 	"github.com/defenseunicorns/uds-cli/internal/zarf/modify"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	gitdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
@@ -29,16 +30,20 @@ func NewDiffCommand(streams iostreams.IOStreams) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printDiffReport(streams.Out(), result, !noColor && streams.IsOutTerminal())
+			return printDiffReport(streams.Out(), result, streams.IsOutTerminal(), noColor)
 		},
 	}
 	cmd.Flags().BoolVar(&noColor, "no-color", false, "disable color output")
 	return cmd
 }
 
-func printDiffReport(out io.Writer, result modify.DiffResult, color bool) error {
+func printDiffReport(out io.Writer, result modify.DiffResult, isTerminal, noColor bool) error {
+	var escape func(string) string
+	if isTerminal {
+		escape = terminal.EscapeText
+	}
 	var colors gitdiff.ColorConfig
-	if color {
+	if isTerminal && !noColor {
 		colors = gitdiff.NewColorConfig()
 		colors[gitdiff.Func] = colors[gitdiff.Frag]
 	}
@@ -61,7 +66,7 @@ func printDiffReport(out io.Writer, result modify.DiffResult, color bool) error 
 			for header := range strings.SplitSeq(strings.TrimSuffix(change.Patch.Message(), "\n"), "\n") {
 				writeDiffLine(&report, colors, gitdiff.Meta, header)
 			}
-			if err := gitdiff.NewUnifiedEncoder(&report, gitdiff.DefaultContextLines).SetColor(colors).Encode(patchBody{change.Patch}); err != nil {
+			if err := gitdiff.NewUnifiedEncoder(&report, gitdiff.DefaultContextLines).SetColor(colors).Encode(change.Patch.Body(escape)); err != nil {
 				return fmt.Errorf("encoding text diff for %q: %w", change.Path(), err)
 			}
 		}
@@ -111,10 +116,6 @@ func writeDiffMetadata(report *strings.Builder, colors gitdiff.ColorConfig, chan
 		writeDiffLine(report, colors, gitdiff.Meta, before.Digest)
 	}
 }
-
-type patchBody struct{ gitdiff.Patch }
-
-func (patchBody) Message() string { return "" }
 
 func writeDiffLine(report *strings.Builder, colors gitdiff.ColorConfig, key gitdiff.ColorKey, line string) {
 	report.WriteString(colors[key])

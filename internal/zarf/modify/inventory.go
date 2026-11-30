@@ -87,8 +87,11 @@ func inventory(ctx context.Context, root *os.Root) ([]FileRecord, error) {
 }
 
 func excludedPath(name string) bool {
+	if name == disassemblyMetadataDir || strings.HasPrefix(name, disassemblyMetadataDir+"/") {
+		return true
+	}
 	for part := range strings.SplitSeq(name, "/") {
-		if part == ".uds" || part == ".git" {
+		if part == ".git" {
 			return true
 		}
 	}

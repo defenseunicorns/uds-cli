@@ -88,10 +88,7 @@ func sanitizedSourceHint(source string) string {
 
 func validateDisassemblyMetadata(metadata disassemblyMetadata) error {
 	if metadata.FormatVersion != disassemblyFormatVersion {
-		return fmt.Errorf("unsupported disassembly metadata format version %q; use a matching CLI version (diff requires a baseline captured during disassembly)", metadata.FormatVersion)
-	}
-	if strings.TrimSpace(metadata.Architecture) == "" {
-		return errors.New("disassembly metadata architecture is required")
+		return fmt.Errorf("disassembly metadata format %q has no diff baseline; disassemble the original package with this CLI in a separate directory", metadata.FormatVersion)
 	}
 	if err := digest.Digest(metadata.PackageDigest).Validate(); err != nil {
 		return fmt.Errorf("invalid source package digest in disassembly metadata: %w", err)

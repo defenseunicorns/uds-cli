@@ -5,11 +5,16 @@ package packagecli
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/defenseunicorns/uds-cli/internal/zarf/modify"
+	gitdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +24,7 @@ func TestPrintDiffReportClean(t *testing.T) {
 	require.NoError(t, printDiffReport(&out, modify.DiffResult{
 		PackageDigest: "sha256:package",
 		SourceHint:    "oci://registry.example/package:1.0.0",
-	}, false))
+	}, false, false))
 	assert.Equal(t, "Package source: \"oci://registry.example/package:1.0.0\"\nPackage digest: sha256:package\n\nNo changes.\n", out.String())
 }
 
@@ -37,7 +42,7 @@ func TestPrintDiffReportChanges(t *testing.T) {
 		},
 	}
 	var out bytes.Buffer
-	require.NoError(t, printDiffReport(&out, result, false))
+	require.NoError(t, printDiffReport(&out, result, false, false))
 	assert.Equal(t, "Package source: \"\"\nPackage digest: \n\n"+
 		"modified \"a.bin\"\nold size 4 bytes\nold sha256:original\nnew size 8 bytes\nnew sha256:changed\n\n"+
 		"modified \"b-link\"\nold target \"old\"\nnew target \"new\"\n", out.String())
@@ -136,7 +141,7 @@ func TestPrintDiffReportMetadata(t *testing.T) {
 			result := modify.DiffResult{Changes: []modify.FileChange{{Before: tc.before, After: tc.after}}}
 			for _, color := range []bool{false, true} {
 				var out bytes.Buffer
-				require.NoError(t, printDiffReport(&out, result, color))
+				require.NoError(t, printDiffReport(&out, result, true, !color))
 				want := tc.status + " \"source\"\n" + tc.want
 				if color {
 					want = "\x1b[1m" + strings.ReplaceAll(strings.TrimSuffix(want, "\n"), "\n", "\x1b[m\n\x1b[1m") + "\x1b[m\n"
@@ -160,7 +165,7 @@ func TestPrintDiffReportRenames(t *testing.T) {
 			result := modify.DiffResult{Changes: []modify.FileChange{{Before: &before, After: &after}}}
 			for _, color := range []bool{false, true} {
 				var out bytes.Buffer
-				require.NoError(t, printDiffReport(&out, result, color))
+				require.NoError(t, printDiffReport(&out, result, true, !color))
 				want := "renamed \"old\\n\\\"name\" -> \"new name\"\n" + tc.metadata
 				if color {
 					want = "\x1b[1m" + strings.ReplaceAll(strings.TrimSuffix(want, "\n"), "\n", "\x1b[m\n\x1b[1m") + "\x1b[m\n"
@@ -171,9 +176,57 @@ func TestPrintDiffReportRenames(t *testing.T) {
 	}
 }
 
+func TestPrintDiffReportEscapesTerminalContent(t *testing.T) {
+	dir := t.TempDir()
+	baseline := filepath.Join(dir, ".uds", "baseline")
+	require.NoError(t, os.MkdirAll(baseline, 0o700))
+	const contextLines = "header\x1b\nline 2\nline 3\nline 4\n"
+	const before, after = contextLines + "old\r\n", contextLines + "new\tvalue\u009b"
+	require.NoError(t, os.WriteFile(filepath.Join(baseline, "notes.txt"), []byte(before), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte(after), 0o600))
+	metadata := fmt.Sprintf(`{"formatVersion":"v1alpha2","architecture":"amd64","packageDigest":%q,"files":[{"path":"notes.txt","size":%d,"kind":"text","digest":%q}]}`,
+		digest.FromString("package"), len(before), digest.FromString(before))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".uds", "disassembly.json"), []byte(metadata), 0o600))
+	result, err := modify.Diff(t.Context(), dir)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name                string
+		isTerminal, noColor bool
+	}{
+		{name: "terminal with color", isTerminal: true},
+		{name: "terminal without color", isTerminal: true, noColor: true},
+		{name: "redirected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			require.NoError(t, printDiffReport(&out, result, tc.isTerminal, tc.noColor))
+			report := out.String()
+			assert.Contains(t, report, "\n\\ No newline at end of file")
+			if !tc.isTerminal {
+				assert.Contains(t, report, "header\x1b\n")
+				assert.Contains(t, report, "-old\r\n+new\tvalue\u009b\n")
+				return
+			}
+			assert.Contains(t, report, "header\\x1b")
+			assert.NotContains(t, report, "header\x1b\n")
+			assert.NotContains(t, report, "\r")
+			assert.NotContains(t, report, "\u009b")
+			assert.Contains(t, report, "-old\\r")
+			assert.Contains(t, report, "+new\tvalue\\u009b")
+			if tc.noColor {
+				assert.NotContains(t, report, "\x1b")
+			} else {
+				colors := gitdiff.NewColorConfig()
+				assert.Contains(t, report, colors[gitdiff.New]+"+new")
+				assert.Contains(t, report, colors[gitdiff.Old]+"-old")
+			}
+		})
+	}
+}
+
 func TestPrintDiffReportWriteError(t *testing.T) {
 	reader, writer := io.Pipe()
 	require.NoError(t, reader.Close())
 	t.Cleanup(func() { require.NoError(t, writer.Close()) })
-	require.ErrorIs(t, printDiffReport(writer, modify.DiffResult{}, false), io.ErrClosedPipe)
+	require.ErrorIs(t, printDiffReport(writer, modify.DiffResult{}, false, false), io.ErrClosedPipe)
 }

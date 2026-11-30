@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	disassembleVersionSuffix = "disassembled"
-	disassemblyFormatVersion = "v1alpha2"
-	disassemblyMetadataDir   = ".uds"
-	disassemblyMetadataFile  = "disassembly.json"
+	disassembleVersionSuffix       = "disassembled"
+	legacyDisassemblyFormatVersion = "v1alpha1"
+	disassemblyFormatVersion       = "v1alpha2"
+	disassemblyMetadataDir         = ".uds"
+	disassemblyMetadataFile        = "disassembly.json"
 )
 
 type disassemblyMetadata struct {
@@ -55,8 +56,13 @@ func readDisassemblyMetadata(root *os.Root) (disassemblyMetadata, error) {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return disassemblyMetadata{}, errors.New("decoding disassembly metadata: unexpected trailing content; restore the original .uds/disassembly.json")
 	}
-	if err := validateDisassemblyMetadata(metadata); err != nil {
-		return disassemblyMetadata{}, err
+	switch metadata.FormatVersion {
+	case legacyDisassemblyFormatVersion, disassemblyFormatVersion:
+	default:
+		return disassemblyMetadata{}, fmt.Errorf("unsupported disassembly metadata format version %q; use a matching CLI version", metadata.FormatVersion)
+	}
+	if strings.TrimSpace(metadata.Architecture) == "" {
+		return disassemblyMetadata{}, errors.New("disassembly metadata architecture is required")
 	}
 	return metadata, nil
 }

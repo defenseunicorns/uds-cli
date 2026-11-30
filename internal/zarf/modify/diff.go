@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,7 @@ type DiffResult struct {
 type FileChange struct {
 	Before *FileRecord
 	After  *FileRecord
-	Patch  gitdiff.Patch
+	Patch  *TextPatch
 }
 
 // Path returns the original path when present, otherwise the added path.
@@ -70,6 +71,9 @@ func Diff(ctx context.Context, sourceDir string) (DiffResult, error) {
 	defer root.Close()
 	metadata, err := readDisassemblyMetadata(root)
 	if err != nil {
+		return DiffResult{}, err
+	}
+	if err := validateDisassemblyMetadata(metadata); err != nil {
 		return DiffResult{}, err
 	}
 	baseline, err := root.OpenRoot(disassemblyMetadataDir + "/" + baselineDir)
@@ -145,7 +149,7 @@ func Diff(ctx context.Context, sourceDir string) (DiffResult, error) {
 	return result, nil
 }
 
-func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) (gitdiff.Patch, error) {
+func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) (*TextPatch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -159,7 +163,6 @@ func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) 
 	if change.After != nil && change.After.Kind == "text" {
 		to = strconv.Quote("b/" + change.After.Path)
 	}
-	patch := textChunks{header: fmt.Sprintf("--- %s\n+++ %s\n", from, to)}
 	// Bound synchronous matching so cancellation is observed without leaving a
 	// worker behind. If the budget runs out, Go-Git emits coarser delete/insert
 	// chunks for unmatched regions without dropping content.
@@ -174,26 +177,42 @@ func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	for _, chunk := range chunks {
-		patch.chunks = append(patch.chunks, textChunk{chunk})
-	}
-	return patch, nil
+	return &TextPatch{header: fmt.Sprintf("--- %s\n+++ %s\n", from, to), chunks: chunks}, nil
 }
 
-// textChunks supplies anonymous content to Go-Git's encoder. UDS owns the quoted
+// TextPatch supplies anonymous content to Go-Git's encoder. UDS owns the quoted
 // path headers and SHA-256 inventory metadata; the encoder owns only the diff body.
-type textChunks struct {
+type TextPatch struct {
 	header string
-	chunks []gitdiff.Chunk
+	chunks []diffmatchpatch.Diff
 }
 
-func (c textChunks) FilePatches() []gitdiff.FilePatch { return []gitdiff.FilePatch{c} }
-func (c textChunks) Message() string                  { return c.header }
-func (c textChunks) IsBinary() bool                   { return false }
-func (c textChunks) Files() (gitdiff.File, gitdiff.File) {
+// Body returns the patch without its path headers, applying transform to the
+// chunk text if non-nil. It leaves the original patch unchanged.
+func (p TextPatch) Body(transform func(string) string) TextPatch {
+	p.header = ""
+	if transform != nil {
+		p.chunks = slices.Clone(p.chunks)
+		for i := range p.chunks {
+			p.chunks[i].Text = transform(p.chunks[i].Text)
+		}
+	}
+	return p
+}
+
+func (p TextPatch) FilePatches() []gitdiff.FilePatch { return []gitdiff.FilePatch{p} }
+func (p TextPatch) Message() string                  { return p.header }
+func (p TextPatch) IsBinary() bool                   { return false }
+func (p TextPatch) Files() (gitdiff.File, gitdiff.File) {
 	return nil, nil
 }
-func (c textChunks) Chunks() []gitdiff.Chunk { return c.chunks }
+func (p TextPatch) Chunks() []gitdiff.Chunk {
+	chunks := make([]gitdiff.Chunk, len(p.chunks))
+	for i, chunk := range p.chunks {
+		chunks[i] = textChunk{chunk}
+	}
+	return chunks
+}
 
 type textChunk struct {
 	diffmatchpatch.Diff

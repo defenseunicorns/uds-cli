@@ -31,7 +31,8 @@ func TestDiffReportsSourceChanges(t *testing.T) {
 		"empty.txt": {}, "mode.sh": []byte("echo unchanged\n"),
 		"to-binary": []byte("previous text\n"), "to-text": {0, 3},
 		"repo/.git/config": []byte("excluded\n"), "repo/.gitignore": []byte("tracked\n"),
-		"repo/.uds/notes": []byte("excluded\n"), "hidden/.config": []byte("included\n"),
+		"repo/.uds/notes": []byte("nested asset\n"), "hidden/.config": []byte("included\n"),
+		".uds/private-note": []byte("excluded\n"),
 	}
 	for name, contents := range files {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700))
@@ -56,7 +57,8 @@ func TestDiffReportsSourceChanges(t *testing.T) {
 	assert.Contains(t, paths, "hidden/.config")
 	assert.Contains(t, paths, "repo/.gitignore")
 	assert.NotContains(t, paths, "repo/.git/config")
-	assert.NotContains(t, paths, "repo/.uds/notes")
+	assert.Contains(t, paths, "repo/.uds/notes")
+	assert.NotContains(t, paths, ".uds/private-note")
 	assert.NotContains(t, paths, "directory-link/external")
 	for _, name := range []string{"binary-delete", "binary-modify", "link", "directory-link"} {
 		assert.NoFileExists(t, filepath.Join(dir, ".uds", "baseline", name))
@@ -78,12 +80,14 @@ func TestDiffReportsSourceChanges(t *testing.T) {
 	// Ignored metadata, permissions, and link destinations do not change source identity.
 	require.NoError(t, os.WriteFile(external, []byte("destination changed"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "repo/.git/config"), []byte("changed"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".uds/private-note"), []byte("changed"), 0o600))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "mode.sh"), 0o700|os.ModeSetuid))
 	ignored, err := Diff(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, clean, ignored)
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("edited\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "repo/.uds/notes"), []byte("edited nested asset\n"), 0o600))
 	require.NoError(t, os.Remove(filepath.Join(dir, "binary-delete")))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "binary-modify"), []byte{0, 4, 5}, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "binary-add"), []byte{0, 6}, 0o600))
@@ -111,6 +115,7 @@ func TestDiffReportsSourceChanges(t *testing.T) {
 		{record("binary-delete", "binary", "\x00\x01"), nil, ""},
 		{record("binary-modify", "binary", "\x00\x02"), record("binary-modify", "binary", "\x00\x04\x05"), ""},
 		{record("link", "symlink", external), record("link", "symlink", "missing-target"), ""},
+		{record("repo/.uds/notes", "text", "nested asset\n"), record("repo/.uds/notes", "text", "edited nested asset\n"), "-nested asset\n+edited nested asset\n"},
 		{record("to-binary", "text", "previous text\n"), record("to-binary", "binary", "\x00\x07"), "-previous text\n"},
 		{record("to-text", "binary", "\x00\x03"), record("to-text", "text", "now text\n"), "+now text\n"},
 	}
@@ -186,7 +191,8 @@ func TestDiffRejectsInvalidBaselineWithoutPartialResults(t *testing.T) {
 		{name: "negative size", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.Files[0].Size = -1 }, want: "size"},
 		{name: "invalid kind", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.Files[0].Kind = "unknown" }, want: "file kind"},
 		{name: "missing inventory", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.Files = nil }, want: "file inventory is required"},
-		{name: "old format", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.FormatVersion = "v1alpha1" }, want: "use a matching CLI version"},
+		{name: "old format", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.FormatVersion = "v1alpha1" }, want: "has no diff baseline"},
+		{name: "unknown format", edit: func(_ *testing.T, _ string, m *disassemblyMetadata) { m.FormatVersion = "v2" }, want: "use a matching CLI version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -564,7 +570,7 @@ type fileSnapshot struct {
 	Contents string
 }
 
-func renderPatch(t *testing.T, patch gitdiff.Patch) string {
+func renderPatch(t *testing.T, patch *TextPatch) string {
 	t.Helper()
 	if patch == nil {
 		return ""
