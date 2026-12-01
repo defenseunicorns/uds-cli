@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 4dfb91bf723afa560ed98aa28e7cb652fb35179f0aa1020b66f85a5ac37ebd84 -->
+<!-- Source SHA256: 178e2ca3b3766a12830ae4fc834fcfbfd566cf462421f373dc2f865e2d257ddb -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -711,6 +711,9 @@ options {
 | `injector_port` | integer | Port for the bootstrap injector. |
 | `agent_mutation_policy` | string | `all` mutates by default; `labeled` requires an opt-in label. |
 | `agent_tls_ca`, `agent_tls_cert`, `agent_tls_key` | string | PEM contents, not paths. Supply all three together. The certificate must match the key and be valid for the Zarf agent. |
+
+> [!WARNING]
+> With Zarf v1.0.1, switching an existing internal registry from `nodeport` to `proxy` without `injector_image` can fail after partially updating the saved registry mode, address, and injector state. See [zarf-dev/zarf#5725](https://github.com/zarf-dev/zarf/issues/5725)
 
 **On an existing cluster:** Redeploying init does not replace the saved registry or Git endpoints or credentials, internal registry secret, or agent TLS. Use `CLI_FEATURES=NextMode=true uds tools zarf tools update-creds` for supported updates, including switching to an external registry. Internal registry mode and port and injector settings follow Zarf's re-init behavior.
 
