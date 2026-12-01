@@ -379,13 +379,13 @@ Continue when the workload is Ready.
 
 ## Included documentation: docs/reference/next/bundle-uds-hcl.mdx
 
-<!-- Source SHA256: d11eb20351edf4fee13d714669e683b2e19d34750d563906a2f31f1b67e1641c -->
+<!-- Source SHA256: 3690b5eea2b578ab5bcdf2acc6d586d436294aae48b0f53ba700a32a35281e79 -->
 
 `bundle.uds.hcl` is the source definition for a UDS CLI Next bundle. It declares the bundle identity and the Zarf packages that become part of the bundle artifact or are deployed directly in development mode.
 
 The file must be named exactly `bundle.uds.hcl`. It is distinct from `defaults.uds.hcl`, which supplies bundle-level default variables, and `config.uds.hcl`, which supplies consumer-owned deploy-time settings.
 
-Use `sensitive(value)` in any evaluated HCL attribute, including locals, metadata, package fields, and defaults. For example, `namespace = sensitive("private-team")` passes the namespace to Zarf and masks it in diagnostics. Block labels and `depends_on` use static syntax. Artifacts and requested command results retain their actual values. See the [configuration reference](#migration-doc-docs-reference-next-config-uds-hcl-mdx) for override behavior.
+Use `sensitive(value)` in any evaluated expression in this file, including locals, metadata, and package fields. For example, `namespace = sensitive("private-team")` passes the namespace to Zarf and masks it in diagnostics. Block labels and `depends_on` use static syntax. Artifacts and requested command results retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts and the [configuration reference](#migration-doc-docs-reference-next-config-uds-hcl-mdx) for override behavior.
 
 ## Top-level structure
 
@@ -596,11 +596,11 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: b04fc6f0c088944b8ab36590353bd33a080295e3afb2503827b86a7a23565a3f -->
+<!-- Source SHA256: 4dfb91bf723afa560ed98aa28e7cb652fb35179f0aa1020b66f85a5ac37ebd84 -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
-Use `sensitive(value)` in any evaluated attribute, including nested signature verification settings, options, and variables. UDS masks matching values in diagnostics. Command results and artifacts retain their actual values.
+Use `sensitive(value)` in any evaluated attribute, including nested signature verification settings, options, and variables. UDS masks matching values in diagnostics. Command results and artifacts retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts.
 
 This file is distinct from `bundle.uds.hcl`, which defines the bundle, and `defaults.uds.hcl`, which stores bundle-provided default variables.
 
@@ -683,15 +683,15 @@ options {
 ### Zarf init options
 
 Use the optional `options.zarf_init` block to customize Zarf initialization. `bundle deploy` and `bundle dev deploy` apply the same settings to every Zarf init package in the bundle, other packages do not receive these settings.
-For example, to initialize with an external registry, replace the address and username below and create `secrets/registry-password.txt` relative to `config.uds.hcl`.
+For example, to initialize with an external registry, replace the address and username below and create `secrets/registry-password.txt` relative to `config.uds.hcl`. Zarf uses the push credentials for pulls when separate pull credentials are omitted.
 
 ```hcl title="config.uds.hcl"
 options {
   zarf_init {
     registry_mode          = "external"
     registry_url           = "registry.example.com:5000"
-    registry_pull_username = "zarf-pull"
-    registry_pull_password = file("secrets/registry-password.txt")
+    registry_push_username = "zarf-push"
+    registry_push_password = sensitive(file("secrets/registry-password.txt"))
   }
 }
 ```
@@ -783,7 +783,7 @@ Zarf 1.x records deployment configuration, including package values and legacy v
 
 Config variables do not change the bundle definition, package sources, package signature policies, or the set of packages in the artifact.
 
-Use `sensitive(value)` for values inside the `variables` object in `config.uds.hcl` or `defaults.uds.hcl`. It marks the top-level variable as sensitive:
+To mark variables as sensitive, use `sensitive(value)` inside the `variables` object in `config.uds.hcl` or `defaults.uds.hcl`. It marks the top-level variable as sensitive:
 
 ```hcl title="config.uds.hcl"
 variables = {
