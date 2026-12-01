@@ -631,6 +631,12 @@ func TestTextClassificationAcrossChunks(t *testing.T) {
 	}
 }
 
+func TestInventoryPathRejectsInvalidUTF8(t *testing.T) {
+	// JSON would replace the invalid byte, losing the identity of the file.
+	assert.False(t, validInventoryPath("assets/non-utf8-\xff.txt"))
+	assert.True(t, validInventoryPath("assets/café.txt"))
+}
+
 func TestCaptureBaselineRejectsUnrepresentableLinkTargets(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Symlink("non-utf8-\xff", filepath.Join(dir, "link")))
