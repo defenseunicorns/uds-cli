@@ -54,7 +54,7 @@ func TestParseSetVariables(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseSetVariables(tt.entries)
+			got, _, err := ParseSetVariables(t.Context(), tt.entries)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
@@ -65,10 +65,25 @@ func TestParseSetVariables(t *testing.T) {
 	}
 }
 
+func TestParseSensitiveSetVariables(t *testing.T) {
+	values, marked, err := ParseSetVariables(t.Context(), []string{
+		`name=sensitive("private")`, `name=replacement`, `settings={ ports = [sensitive(443)] }`,
+		`literal="sensitive(123)"`, `flag=sensitive(false)`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, Variables{"name": "replacement", "settings": Variables{"ports": []any{float64(443)}}, "literal": "sensitive(123)", "flag": false}, values)
+	assert.Equal(t, map[string]bool{"name": true, "settings": true, "flag": true}, marked)
+	for _, entry := range []string{`name=sensitive ("secret-canary"`, `name=sensitive(file("secret-canary"))`, `name=sensitive({ nested = null })`} {
+		_, _, err := ParseSetVariables(t.Context(), []string{entry})
+		require.ErrorIs(t, err, ErrInvalidVariables)
+		assert.NotContains(t, err.Error(), "secret-canary")
+	}
+}
+
 func TestParseSetValue_NonFiniteSpellingsRemainStrings(t *testing.T) {
 	for _, raw := range []string{"NaN", "-NaN", "+NaN", "Inf", "+Inf", "-Inf", "Infinity", "+Infinity", "-Infinity"} {
 		t.Run(raw, func(t *testing.T) {
-			value, err := parseSetValue(raw)
+			value, _, err := parseSetValue(raw, nil)
 			require.NoError(t, err)
 			assert.Equal(t, raw, value)
 		})
@@ -86,18 +101,18 @@ func TestVariableSourcesRejectFloat64Overflow(t *testing.T) {
 			name:    "set variables",
 			want:    ErrInvalidVariables,
 			wantErr: "converting --set value",
-			parse: func(_ *testing.T, value string) error {
-				_, err := ParseSetVariables([]string{"replicas=" + value})
+			parse: func(t *testing.T, value string) error {
+				_, _, err := ParseSetVariables(t.Context(), []string{"replicas=" + value})
 				return err
 			},
 		},
 		{
 			name:    "defaults HCL",
-			want:    ErrInvalidVariables,
-			wantErr: "outside the supported float64 range",
+			want:    ErrConvertVariables,
+			wantErr: ErrConvertVariables.Error(),
 			parse: func(t *testing.T, value string) error {
 				t.Helper()
-				_, err := ParseDefaultsBytes(t.Context(), fmt.Appendf(nil, "variables = { replicas = %s }", value))
+				_, _, err := ParseDefaultsBytes(t.Context(), fmt.Appendf(nil, "variables = { replicas = %s }", value))
 				return err
 			},
 		},
@@ -125,7 +140,7 @@ func TestVariableSourcesRejectFloat64Overflow(t *testing.T) {
 		}
 	}
 
-	variables, err := ParseSetVariables([]string{"replicas=1e308"})
+	variables, _, err := ParseSetVariables(t.Context(), []string{"replicas=1e308"})
 	require.NoError(t, err)
 	assert.InEpsilon(t, float64(1e308), variables["replicas"], 1e-15)
 }
@@ -613,7 +628,7 @@ func TestSensitivityMarkSurvivesSerialization(t *testing.T) {
 	want := map[string]bool{"nested": true}
 	require.Equal(t, want, markedTopLevelVariables(value))
 	serialized := append([]byte("variables = "), valueTokens(value).Bytes()...)
-	_, flags, err := ParseDefaultsBytesWithSensitivity(t.Context(), serialized)
+	_, flags, err := ParseDefaultsBytes(t.Context(), serialized)
 	require.NoError(t, err)
 	assert.Equal(t, want, flags)
 }

@@ -4,10 +4,13 @@
 package bundle
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,23 +19,24 @@ import (
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	internalzarf "github.com/defenseunicorns/uds-cli/internal/zarf"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
+	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/convert"
-	"github.com/zarf-dev/zarf/src/api/v1alpha1"
 	"github.com/zarf-dev/zarf/src/api/v1beta1"
 	"github.com/zarf-dev/zarf/src/pkg/packager"
+	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	helmutil "helm.sh/helm/v4/pkg/chart/common/util"
 )
 
-func newPackageLayout(t *testing.T, pkg v1alpha1.ZarfPackage) *layout.PackageLayout {
+func newPackageLayout(t *testing.T, pkg api.Package) *layout.PackageLayout {
 	t.Helper()
 	result := &layout.PackageLayout{}
-	definition := convert.PackageFromV1alpha1(pkg)
-	result.SetName(definition.Metadata.Name)
-	require.NoError(t, result.Filter(packageComponentSelection(definition.Components)))
+	result.SetName(pkg.Metadata.Name)
+	require.NoError(t, result.Filter(packageComponentSelection(pkg.Components)))
 	return result
 }
 
@@ -178,19 +182,20 @@ func TestPublicPackageHookConvertsLayoutMutations(t *testing.T) {
 		pkgLayout.SetDeployedDigest("sha256:registry")
 		return nil
 	}})
-	zarfLayout := newPackageLayout(t, v1alpha1.ZarfPackage{Components: []v1alpha1.ZarfComponent{{
+	zarfLayout := newPackageLayout(t, api.Package{Components: []api.Component{{
 		Name:          "main",
-		Images:        []string{"example/image:v1"},
-		ImageArchives: []v1alpha1.ImageArchive{{Path: "images.tar", Images: []string{"example/image:v1"}}},
+		Images:        []api.Image{{Name: "example/image:v1"}},
+		ImageArchives: []api.ImageArchive{{Path: "images.tar", Images: []api.ArchiveImage{{Name: "example/image:v1"}}}},
 	}}})
 	internalOpts := toZarfDeployPackageOptions(DeployPackageOptions{Config: validValidationConfig(), BundleDir: t.TempDir()})
 
 	require.NoError(t, hooks.PreDeploy(t.Context(), &spec.Package{}, zarfLayout, &packager.DeployOptions{}, &internalOpts))
-	assert.Empty(t, zarfLayout.AsV1alpha1().Components[0].Images)
-	assert.Empty(t, zarfLayout.AsV1alpha1().Components[0].ImageArchives)
+	assert.Empty(t, zarfLayout.Definition().Components[0].Images)
+	assert.Empty(t, zarfLayout.Definition().Components[0].ImageArchives)
 	assert.Equal(t, "sha256:registry", zarfLayout.Digest())
 }
 
+//nolint:staticcheck // Verify isolation of supported v1alpha1 compatibility fields.
 func TestPublicPackageHookCannotChangeUnsupportedDefinitionFields(t *testing.T) {
 	dir := t.TempDir()
 	const zarfYAML = `metadata:
@@ -298,6 +303,75 @@ func TestPublicPackageLayoutLoaderPreservesV1beta1Fields(t *testing.T) {
 	assert.Equal(t, v1beta1.ServiceRegistry, component.Service.Name)
 }
 
+func TestPublicPackageLayoutPreservesComponentSelection(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		apply          bool
+		selectors      string
+		wantSelectors  []string
+		wantComponents []string
+	}{
+		{name: "unselected", wantComponents: []string{"main", "optional", "unused"}},
+		{name: "default selection", apply: true, wantComponents: []string{"main"}},
+		{name: "ordered repeated selectors", apply: true, selectors: " OPTIONAL, -unused, optional ", wantSelectors: []string{"optional", "-unused", "optional"}, wantComponents: []string{"main", "optional"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			const contents = `kind: ZarfPackageConfig
+metadata:
+  name: test
+  version: 0.0.1
+  aggregateChecksum: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+components:
+  - name: main
+    required: true
+  - name: optional
+  - name: unused
+`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "zarf.yaml"), []byte(contents), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "checksums.txt"), nil, 0o600))
+			original, err := layout.LoadFromDir(t.Context(), dir, layout.PackageLayoutOptions{IsPartial: true, VerificationStrategy: layout.VerifyNever})
+			require.NoError(t, err)
+			if tt.apply {
+				require.NoError(t, original.Filter(filters.ForDeploy(tt.selectors)))
+			}
+			publicLayout := fromZarfPackageLayout(original)
+			for _, conversion := range []string{"staged loader", "in memory", "hook"} {
+				t.Run(conversion, func(t *testing.T) {
+					var converted *layout.PackageLayout
+					switch conversion {
+					case "staged loader":
+						loader := packageLayoutLoaderAdapter{loader: staticPackageLayoutLoader{layout: publicLayout}}
+						result, err := loader.LoadPackageLayout(t.Context(), &spec.Package{Name: "test"}, dir, internalzarf.LoadOptions{IsPartial: true})
+						require.NoError(t, err)
+						converted = &result.Layout
+					case "in memory":
+						converted, err = toZarfPackageLayoutForDeploy(publicLayout)
+						require.NoError(t, err)
+					case "hook":
+						converted = original
+						hooks := toZarfPackageHooks(PackageDeployHooks{PreDeploy: func(_ context.Context, _ *spec.Package, pkg *ZarfPackageLayout, _ *DeployPackageOptions) error {
+							pkg.PackageDefinition.RemoveImages()
+							return nil
+						}})
+						opts := toZarfDeployPackageOptions(DeployPackageOptions{Config: validValidationConfig()})
+						require.NoError(t, hooks.PreDeploy(t.Context(), &spec.Package{}, converted, &packager.DeployOptions{}, &opts))
+					}
+					definition := converted.Definition()
+					selectors, applied := definition.ComponentSelectors()
+					assert.Equal(t, tt.apply, applied)
+					assert.Equal(t, tt.wantSelectors, selectors)
+					var names []string
+					for _, component := range definition.Components {
+						names = append(names, component.Name)
+					}
+					assert.Equal(t, tt.wantComponents, names)
+				})
+			}
+		})
+	}
+}
+
 func TestPrepareDeploySourceFindsAdjacentDefaults(t *testing.T) {
 	dir := t.TempDir()
 	defaultsPath := filepath.Join(dir, "defaults.uds.hcl")
@@ -340,20 +414,17 @@ func TestPublicPackageHookPreservesPartialMetadata(t *testing.T) {
 }
 
 func TestApplyPublicPackageLayoutUsesHookDefinition(t *testing.T) {
-	manifests := []v1alpha1.ZarfManifest{{Name: "manifest.yaml"}}
-	dst := newPackageLayout(t, v1alpha1.ZarfPackage{Components: []v1alpha1.ZarfComponent{{
+	dst := newPackageLayout(t, api.Package{Components: []api.Component{{
 		Name:      "main",
-		Manifests: manifests,
-		Charts:    []v1alpha1.ZarfChart{{Name: "chart"}},
+		Manifests: []api.Manifest{{Name: "manifest.yaml"}},
+		Charts:    []api.Chart{{Name: "chart"}},
 	}}})
 	src := fromZarfPackageLayout(dst)
-	pkg := convert.PackageToV1alpha1(src.PackageDefinition)
-	pkg.Components = pkg.Components[:0]
-	src.PackageDefinition = convert.PackageFromV1alpha1(pkg)
+	src.PackageDefinition.Components = src.PackageDefinition.Components[:0]
 
 	require.NoError(t, applyPublicPackageLayout(dst, src))
 
-	assert.Empty(t, dst.AsV1alpha1().Components)
+	assert.Empty(t, dst.Definition().Components)
 }
 
 func TestDeployOptionsPropagateArchitectureOverrideToPackages(t *testing.T) {
@@ -448,7 +519,7 @@ func TestDeployRejectsArchitectureOverrideForInit(t *testing.T) {
 	}, DeployOptions{Config: config})
 
 	require.ErrorIs(t, err, ErrDeployBundle)
-	require.ErrorContains(t, err, "architecture checks is not supported for init packages")
+	require.ErrorIs(t, err, internalzarf.ErrDeployPackage)
 }
 
 func TestBundlePreDeployCopiesConfigMutations(t *testing.T) {
@@ -485,6 +556,44 @@ func TestSensitiveVariablesSurvivePublicAndZarfConfigConversion(t *testing.T) {
 
 	internal := internalzarf.UDSBundleConfig{SensitiveVariables: map[string]bool{"token": true}}
 	assert.Equal(t, map[string]bool{"token": true}, toInternalConfig(fromZarfConfig(&internal)).SensitiveVariables)
+}
+
+func TestDeployPackageRedactsNestedSensitiveVariables(t *testing.T) {
+	var logs bytes.Buffer
+	previousWriter := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previousWriter) })
+
+	const canary = "nested-sensitive-canary"
+	bundleDir := t.TempDir()
+	writeMinimalZarfPackage(t, filepath.Join(bundleDir, "pkg"))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "values.yaml"), []byte("password: {{ .vars.registry.password }}"), tmpFilePerm))
+
+	config := validValidationConfig()
+	config.Variables = Variables{"registry": Variables{"password": canary}}
+	config.SensitiveVariables = map[string]bool{"registry": true}
+	var hookRegistry any
+	opts := toZarfDeployPackageOptions(DeployPackageOptions{
+		Config:    config,
+		BundleDir: bundleDir,
+		PackageDeployHooks: PackageDeployHooks{PreDeploy: func(_ context.Context, _ *spec.Package, _ *ZarfPackageLayout, opts *DeployPackageOptions) error {
+			hookRegistry = opts.Config.Variables["registry"]
+			return nil
+		}},
+	})
+	opts.ClusterDeployFn = func(_ context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+		assert.Equal(t, canary, opts.Values["password"])
+		helmutil.CoalesceTables(map[string]any{"password": map[string]any{}}, opts.Values)
+		return nil
+	}
+
+	pkg := &spec.Package{Name: "test", Source: "pkg", ValuesFiles: []string{"values.yaml"}}
+	err := internalzarf.NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), pkg, opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, Variables{"password": canary}, hookRegistry)
+	assert.Contains(t, logs.String(), "Ignoring non-table value (***)")
+	assert.NotContains(t, logs.String(), canary)
 }
 
 func TestPackagePreDeployRejectsNilConfig(t *testing.T) {
@@ -529,22 +638,20 @@ func TestPublicPreDeployPreservesRename(t *testing.T) {
 	internalOpts := toZarfDeployPackageOptions(DeployPackageOptions{Config: validValidationConfig(), BundleDir: t.TempDir()})
 	internalOpts.PackageDeployHooks = toZarfPackageHooks(PackageDeployHooks{
 		PreDeploy: func(_ context.Context, _ *spec.Package, pkgLayout *ZarfPackageLayout, _ *DeployPackageOptions) error {
-			pkg := convert.PackageToV1alpha1(pkgLayout.PackageDefinition)
-			pkg.Components[0].Name = "renamed"
-			pkgLayout.PackageDefinition = convert.PackageFromV1alpha1(pkg)
+			pkgLayout.PackageDefinition.Components[0].Name = "renamed"
 			return nil
 		},
 	})
-	internalLayout := newPackageLayout(t, v1alpha1.ZarfPackage{Components: []v1alpha1.ZarfComponent{
-		{Name: "original", Manifests: []v1alpha1.ZarfManifest{{Name: "manifest.yaml"}}},
+	internalLayout := newPackageLayout(t, api.Package{Components: []api.Component{
+		{Name: "original", Manifests: []api.Manifest{{Name: "manifest.yaml"}}},
 	}})
 
 	err := internalOpts.PackageDeployHooks.PreDeploy(
 		t.Context(), &spec.Package{}, internalLayout, &packager.DeployOptions{}, &internalOpts,
 	)
 	require.NoError(t, err)
-	assert.Equal(t, "renamed", internalLayout.AsV1alpha1().Components[0].Name)
-	assert.Equal(t, "manifest.yaml", internalLayout.AsV1alpha1().Components[0].Manifests[0].Name)
+	assert.Equal(t, "renamed", internalLayout.Definition().Components[0].Name)
+	assert.Equal(t, "manifest.yaml", internalLayout.Definition().Components[0].Manifests[0].Name)
 }
 
 func TestPackageLayoutLoaderAdapterPreservesStagedPrivateDeploymentData(t *testing.T) {
@@ -572,23 +679,22 @@ components:
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "zarf.yaml"), []byte(zarfYAML), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "checksums.txt"), nil, 0o600))
 
+	stagedLayout, err := layout.LoadFromDir(t.Context(), dir, layout.PackageLayoutOptions{
+		IsPartial: true, VerificationStrategy: layout.VerifyNever,
+	})
+	require.NoError(t, err)
 	loader := packageLayoutLoaderAdapter{loader: staticPackageLayoutLoader{
-		layout: &ZarfPackageLayout{PackageDefinition: convert.PackageFromV1alpha1(v1alpha1.ZarfPackage{Components: []v1alpha1.ZarfComponent{{
-			Name:      "main",
-			Charts:    []v1alpha1.ZarfChart{{Name: "chart", Version: "1.0.0", URL: "https://example.com/charts"}},
-			Manifests: []v1alpha1.ZarfManifest{{Name: "manifests", Files: []string{"manifest.yaml"}}},
-			Files:     []v1alpha1.ZarfFile{{Source: "file.txt", Target: "/tmp/file.txt"}},
-		}}})},
+		layout: fromZarfPackageLayout(stagedLayout),
 	}}
 	result, err := loader.LoadPackageLayout(t.Context(), &spec.Package{Name: "test"}, dir, internalzarf.LoadOptions{IsPartial: true})
 	require.NoError(t, err)
 	assert.Equal(t, "test", result.Layout.Definition().Metadata.Name)
-	components := result.Layout.AsV1alpha1().Components
+	components := result.Layout.Definition().Components
 	require.Len(t, components, 1)
 	component := components[0]
 	assert.Equal(t, "chart", component.Charts[0].Name)
 	assert.Equal(t, "manifests", component.Manifests[0].Name)
-	assert.Equal(t, "/tmp/file.txt", component.Files[0].Target)
+	assert.Equal(t, "/tmp/file.txt", component.Files[0].Destination)
 }
 
 func TestPackageLayoutLoaderAdapterPreservesPartialLayout(t *testing.T) {
@@ -734,4 +840,23 @@ func TestExtractedArtifactPackageLayoutLoaderPackageStagingRoot(t *testing.T) {
 			assert.Equal(t, tt.want, loader.PackageStagingRoot(t.Context()))
 		})
 	}
+}
+
+func TestDeployMasksHookErrorWithoutDefaults(t *testing.T) {
+	config := validValidationConfig()
+	config.Variables = Variables{"token": "private-token"}
+	config.SensitiveVariables = map[string]bool{"token": true}
+	source := &DeploySource{Bundle: &spec.UDSBundle{
+		UDS:      spec.UDSBlock{BundleAPIVersion: "uds.dev/v1alpha1"},
+		Metadata: spec.Metadata{Name: "bundle"},
+		Packages: []spec.Package{{Name: "pkg", Source: "pkg"}},
+	}}
+	_, err := Deploy(t.Context(), source, DeployOptions{
+		Config: config, Force: true,
+		BundleDeployHooks: BundleDeployHooks{PreDeploy: func(_ context.Context, _ *spec.UDSBundle, opts *DeployOptions) error {
+			return fmt.Errorf("hook received %s", opts.Config.Variables["token"])
+		}},
+	})
+	require.ErrorContains(t, err, "hook received ***")
+	assert.NotContains(t, err.Error(), "private-token")
 }

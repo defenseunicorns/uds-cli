@@ -127,20 +127,20 @@ func TestApplySetVariables(t *testing.T) {
 		"existing": true,
 	}, SensitiveVariables: map[string]bool{"existing": true}}
 
-	err := applySetVariables(config, []string{"domain=from-cli.example", "replicas=3"})
+	err := applySetVariables(t.Context(), config, []string{`domain=sensitive("from-cli.example")`, "replicas=3"})
 	require.NoError(t, err)
 	assert.Equal(t, bundle.Variables{
 		"domain":   "from-cli.example",
 		"existing": true,
 		"replicas": float64(3),
 	}, config.Variables)
-	assert.Equal(t, map[string]bool{"existing": true}, config.SensitiveVariables)
+	assert.Equal(t, map[string]bool{"existing": true, "domain": true}, config.SensitiveVariables)
 }
 
 func TestApplySetVariables_NoEntriesPreservesNilVariables(t *testing.T) {
 	config := &bundle.UDSBundleConfig{}
 
-	err := applySetVariables(config, nil)
+	err := applySetVariables(t.Context(), config, nil)
 
 	require.NoError(t, err)
 	assert.Nil(t, config.Variables)
@@ -148,7 +148,7 @@ func TestApplySetVariables_NoEntriesPreservesNilVariables(t *testing.T) {
 
 func TestApplySetVariablesDoesNotLeakConversionDetails(t *testing.T) {
 	config := &bundle.UDSBundleConfig{}
-	err := applySetVariables(config, []string{`credential={"secret-canary"=null}`})
+	err := applySetVariables(t.Context(), config, []string{`credential={"secret-canary"=null}`})
 	require.ErrorIs(t, err, bundleinternal.ErrInvalidVariables)
 	require.ErrorContains(t, err, `parsing --set variable "credential"`)
 	require.ErrorContains(t, err, "converting --set value: invalid variables")
@@ -765,7 +765,7 @@ variables = {
 	configPath := filepath.Join(t.TempDir(), "config.uds.hcl")
 	require.NoError(t, os.WriteFile(configPath, []byte(`
 options {
-  architecture = "arm64"
+  architecture = sensitive("arm64")
 }
 variables = {
   overridden  = "config"
@@ -1009,9 +1009,8 @@ options {
 	cmd.Flags().String("config", "", "config path")
 
 	_, _, err := r.Resolve(t.Context(), iostreams.IOStreams{}, SnapshotFlags(cmd), bundleDir)
-	require.Error(t, err)
+	require.ErrorIs(t, err, bundleinternal.ErrInvalidDefaults)
 	assert.Contains(t, err.Error(), bundleDefaultsFileName)
-	assert.Contains(t, err.Error(), "block")
 }
 
 func TestResolve_DefaultsFile_InvalidHCL(t *testing.T) {
@@ -1112,4 +1111,16 @@ func TestSnapshotFlags_MissingFlagsNoPanic(t *testing.T) {
 		assert.False(t, f.LogLevelChanged)
 		assert.False(t, f.ConcurrencyChanged)
 	})
+}
+
+func TestCommandMasksSensitiveLogLevel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.uds.hcl")
+	require.NoError(t, os.WriteFile(path, []byte(`options { log_level = sensitive("private-level") }`), 0o600))
+	streams, _, _, diagnostics := iostreams.NewTestIOStreams()
+	cmd := NewBundleCommand(streams)
+	cmd.SetArgs([]string{"create", "--unsigned", "--config", path})
+	err := cmd.ExecuteContext(t.Context())
+	require.ErrorContains(t, err, "invalid log level")
+	assert.NotContains(t, err.Error(), "private-level")
+	assert.NotContains(t, diagnostics.String(), "private-level")
 }

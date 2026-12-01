@@ -6,12 +6,13 @@ package zarf
 import (
 	"bytes"
 	"fmt"
-	"io"
+
 	"log"
 	"strings"
 	"testing"
 
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,36 +71,32 @@ func TestSensitiveLogValues(t *testing.T) {
 		},
 		SensitiveVariables: map[string]bool{"private": true, "public": false},
 	}
-	redactor := newBackendLogRedactor(cfg)
+	ctx, scope := redact.WithScope(t.Context())
+	scope.Add("private-arch")
+	redactor := newBackendLogRedactor(ctx, cfg)
 	secrets := redactor.secrets
-	require.ElementsMatch(t, []string{"secret", "secret-long", "true", "42"}, secrets)
+	require.ElementsMatch(t, []string{"private-arch", "secret", "secret-long", "true", "42"}, secrets)
 	var output bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	require.NoError(t, redactor.Run(func() error {
-		log.Print("secret-long secret true 42 visible")
+		log.Print("secret-long secret true 42 private-arch visible")
 		return nil
 	}))
-	assert.Contains(t, output.String(), "*** *** *** *** visible")
+	assert.Contains(t, output.String(), "*** *** *** *** *** visible")
+	assert.NotContains(t, output.String(), "private-arch")
 	assert.NotContains(t, output.String(), "-long")
 	// Empty scopes leave the writer alone.
 	redactStandardLogs(nil)()
 	assert.Same(t, &output, log.Writer())
 }
 
-func TestSecretLogWriterCountsOriginalBytes(t *testing.T) {
-	var output bytes.Buffer
-	w := secretLogWriter{&output, strings.NewReplacer("secret", "***")}
-	n, err := w.Write([]byte("secret message"))
-	require.NoError(t, err)
-	assert.Equal(t, len("secret message"), n)
-	assert.Equal(t, "*** message", output.String())
-	reader, writer := io.Pipe()
-	require.NoError(t, reader.Close())
-	t.Cleanup(func() { _ = writer.Close() })
-	w.next = writer
-	n, err = w.Write([]byte("secret"))
-	require.ErrorIs(t, err, io.ErrClosedPipe)
-	assert.Zero(t, n)
+func TestOverlappingIdenticalSecretsReuseFilter(t *testing.T) {
+	defer redactStandardLogs([]string{"secret"})()
+	writer := log.Writer()
+	defer redactStandardLogs([]string{"secret", "secret"})()
+	if writer != log.Writer() {
+		t.Fatal("duplicate secrets replaced the installed filter")
+	}
 }

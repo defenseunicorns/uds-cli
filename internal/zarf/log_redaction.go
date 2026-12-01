@@ -4,14 +4,14 @@
 package zarf
 
 import (
-	"fmt"
+	"context"
 	"io"
 	"log"
-	"sort"
-	"strings"
+	"maps"
+	"slices"
 	"sync"
 
-	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 )
 
 // backendLogRedactor snapshots marked values before deployment hooks can change them.
@@ -31,20 +31,7 @@ var standardLogRedaction struct {
 	sync.Mutex
 	active  int
 	writer  io.Writer
-	secrets []string
-}
-
-type secretLogWriter struct {
-	next     io.Writer
-	replacer *strings.Replacer
-}
-
-func (w secretLogWriter) Write(p []byte) (int, error) {
-	if _, err := io.WriteString(w.next, w.replacer.Replace(string(p))); err != nil {
-		return 0, err
-	}
-	// io.Writer counts consumed input, even when redaction shortens the output.
-	return len(p), nil
+	secrets map[string]struct{}
 }
 
 // redactStandardLogs retains overlapping calls' secrets until the last call finishes.
@@ -56,20 +43,18 @@ func redactStandardLogs(secrets []string) func() {
 	defer standardLogRedaction.Unlock()
 	if standardLogRedaction.active == 0 {
 		standardLogRedaction.writer = log.Writer()
+		standardLogRedaction.secrets = make(map[string]struct{})
 	}
 	standardLogRedaction.active++
-	standardLogRedaction.secrets = append(standardLogRedaction.secrets, secrets...)
-	// Match longer secrets first so a shared prefix does not expose their suffixes.
-	sort.Slice(standardLogRedaction.secrets, func(i, j int) bool {
-		return len(standardLogRedaction.secrets[i]) > len(standardLogRedaction.secrets[j])
-	})
-	pairs := make([]string, 0, 2*len(standardLogRedaction.secrets))
-	for _, secret := range standardLogRedaction.secrets {
-		pairs = append(pairs, secret, "***")
+	previous := len(standardLogRedaction.secrets)
+	for _, secret := range secrets {
+		standardLogRedaction.secrets[secret] = struct{}{}
 	}
 	// Write must not take our mutex: log holds its output lock while calling it,
 	// and SetOutput takes that same lock while we hold this mutex.
-	log.SetOutput(secretLogWriter{standardLogRedaction.writer, strings.NewReplacer(pairs...)})
+	if len(standardLogRedaction.secrets) != previous {
+		log.SetOutput(redact.Writer(standardLogRedaction.writer, redact.Text(slices.Collect(maps.Keys(standardLogRedaction.secrets)))))
+	}
 	return func() {
 		standardLogRedaction.Lock()
 		defer standardLogRedaction.Unlock()
@@ -82,31 +67,8 @@ func redactStandardLogs(secrets []string) func() {
 	}
 }
 
-func newBackendLogRedactor(cfg *UDSBundleConfig) backendLogRedactor {
-	var secrets []string
-	var collect func(any)
-	collect = func(value any) {
-		switch v := value.(type) {
-		case bundleinternal.Variables:
-			for _, child := range v {
-				collect(child)
-			}
-		case []any:
-			for _, child := range v {
-				collect(child)
-			}
-		case nil:
-		default:
-			// An empty search pattern would match every position in a message.
-			if text := fmt.Sprint(v); text != "" {
-				secrets = append(secrets, text)
-			}
-		}
-	}
-	for name, sensitive := range cfg.SensitiveVariables {
-		if sensitive {
-			collect(cfg.Variables[name])
-		}
-	}
+func newBackendLogRedactor(ctx context.Context, cfg *UDSBundleConfig) backendLogRedactor {
+	secrets := redact.FromContext(ctx).Values()
+	secrets = append(secrets, cfg.Variables.SensitiveValues(cfg.SensitiveVariables)...)
 	return backendLogRedactor{secrets: secrets}
 }

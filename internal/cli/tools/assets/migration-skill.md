@@ -378,13 +378,13 @@ Continue when the workload is Ready.
 
 ## Included documentation: docs/reference/next/bundle-uds-hcl.mdx
 
-<!-- Source SHA256: 249ab30c608c255aad50f36c5fdd68b3bb2db400b3b1ec29a8a1d3d3fbb729e3 -->
+<!-- Source SHA256: 3690b5eea2b578ab5bcdf2acc6d586d436294aae48b0f53ba700a32a35281e79 -->
 
 `bundle.uds.hcl` is the source definition for a UDS CLI Next bundle. It declares the bundle identity and the Zarf packages that become part of the bundle artifact or are deployed directly in development mode.
 
 The file must be named exactly `bundle.uds.hcl`. It is distinct from `defaults.uds.hcl`, which supplies bundle-level default variables, and `config.uds.hcl`, which supplies consumer-owned deploy-time settings.
 
-Mark sensitive default variables with `sensitive(value)`. Sensitivity metadata does not encrypt defaults stored in bundle artifacts. See the [variable reference](#migration-doc-docs-reference-next-config-uds-hcl-mdx) for merge and output behavior.
+Use `sensitive(value)` in any evaluated expression in this file, including locals, metadata, and package fields. For example, `namespace = sensitive("private-team")` passes the namespace to Zarf and masks it in diagnostics. Block labels and `depends_on` use static syntax. Artifacts and requested command results retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts and the [configuration reference](#migration-doc-docs-reference-next-config-uds-hcl-mdx) for override behavior.
 
 ## Top-level structure
 
@@ -540,6 +540,8 @@ optional_components = [
 ]
 ```
 
+Selectors support Zarf glob patterns such as `*` and `metrics-*`. When selectors overlap, the last matching selector wins: `["*", "-debug-shell"]` includes optional components except `debug-shell`. Required components remain selected. Required and default selection follows the package's Zarf API version; `v1beta1` packages have optional components and no default component setting.
+
 Component names must not be empty or repeated. Component selection is not a deploy-time bundle variable.
 
 ## `signature_verification`
@@ -593,9 +595,11 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 58244798a506d2f53ba7beca9af1ab56aad60251a54440889551ea4b04ead4c0 -->
+<!-- Source SHA256: a348c42c94d39fb3eba867a3a52cf22ff245438b1f4d5a388c117018aa46de20 -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
+
+Use `sensitive(value)` in any evaluated attribute, including nested signature verification settings, options, and variables. UDS masks matching values in diagnostics. Command results and artifacts retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts.
 
 This file is distinct from `bundle.uds.hcl`, which defines the bundle, and `defaults.uds.hcl`, which stores bundle-provided default variables.
 
@@ -632,6 +636,8 @@ CLI_FEATURES=NextMode=true uds bundle deploy \
 ## `options`
 
 The `options` block configures operation-wide behavior. Config values override built-in defaults and yield to explicit CLI flags.
+
+For example, `uds_cache = sensitive(file("cache-path.txt"))` reads a cache path from a file beside `config.uds.hcl`. A flag that overrides a marked option also receives its mark.
 
 | Attribute | Type | Effective default | Validation and behavior |
 |---|---|---|---|
@@ -723,7 +729,7 @@ variables = {
 }
 ```
 
-Variables are used by `bundle dev deploy` and `bundle deploy`. Top-level scalar values are also exposed to Zarf as uppercase variable names. Nested objects and collection values are intended for [Zarf package values](https://docs.zarf.dev/ref/package-values/) file templates.
+Variables are used by `bundle dev deploy` and `bundle deploy` to render [Zarf package values](https://docs.zarf.dev/ref/package-values/) file templates. For `v1alpha1` Zarf packages, top-level scalar values are also exposed as uppercase Zarf variable names. For `v1beta1` Zarf packages, including Zarf 1.x init packages, use values file templates to pass bundle variables into package values.
 
 A package values file can read variables with Go template expressions:
 
@@ -735,9 +741,11 @@ auditLogs: {{ .vars.features.audit_logs }}
 
 When the resolved configuration contains variables, the values file is rendered at deployment time. A referenced variable that is missing from the merged variable set causes deployment to fail. Values files pass through without UDS variable templating only when every configuration layer omits the `variables` attribute. An explicit empty object (`variables = {}`) still renders values files.
 
+Zarf 1.x records deployment configuration, including package values and legacy variable overrides, in Kubernetes package Secrets. Restrict access to those Secrets when values contain credentials. Deployment fails if Zarf cannot write its package state.
+
 Config variables do not change the bundle definition, package sources, package signature policies, or the set of packages in the artifact.
 
-Use `sensitive(value)` only for values inside the `variables` object in `config.uds.hcl` or `defaults.uds.hcl`. It marks the top-level variable as sensitive:
+To mark variables as sensitive, use `sensitive(value)` inside the `variables` object in `config.uds.hcl` or `defaults.uds.hcl`. It marks the top-level variable as sensitive:
 
 ```hcl title="config.uds.hcl"
 variables = {
@@ -750,7 +758,9 @@ variables = {
 }
 ```
 
-Create `secrets/password.txt` beside `config.uds.hcl`. Nested marks apply to the top-level variable and survive defaults, config, and `--set` overrides. `--set` cannot call `sensitive()`.
+Create `secrets/password.txt` beside `config.uds.hcl`. Nested marks apply to the top-level variable and survive defaults, config, and `--set` overrides.
+
+Both deploy commands accept `--set 'token=sensitive("example-token")'`. Quote the whole argument so the shell passes the expression to UDS. A value entered on the command line can also appear in shell history or the process argument list. Use a config file for credentials.
 
 Templates and Zarf receive unchanged values:
 
@@ -760,7 +770,7 @@ password: {{ printf "%q" .vars.password }}
 exampleCredential: {{ printf "%q" .vars.registry.example_credential }}
 ```
 
-UDS masks known sensitive values in standard logs with `***`. Deployments stay parallel and share redaction until all sensitive backend calls finish. Matching may miss transformed values or mask unrelated logs. Do not reconfigure global logging during deployment. Artifact defaults remain plaintext.
+UDS uses reduced backend logging and sanitized errors for all variables. UDS masks known sensitive values in standard logs with `***`. Deployments stay parallel and share redaction until all sensitive backend calls finish. Matching may miss transformed values or mask unrelated logs. Do not reconfigure global logging during deployment. Artifact defaults remain plaintext.
 
 ## Precedence and timing
 
@@ -773,7 +783,7 @@ The two configuration categories resolve independently:
 
 For variables, nested objects are deep-merged. A scalar or collection in a higher-precedence layer replaces the corresponding lower-precedence value as a whole. For an artifact deployment, defaults embedded in the artifact are the base layer. For `bundle dev deploy`, the adjacent `defaults.uds.hcl` file is the base layer.
 
-Both `bundle deploy` and `bundle dev deploy` accept repeatable `--set key=value` flags. Plain values are strings, while booleans, numbers, HCL lists, and HCL objects retain their types. Quote ambiguous values to force strings:
+Both `bundle deploy` and `bundle dev deploy` accept repeatable `--set key=value` flags. Plain values are strings. Booleans, numbers, lists, objects, and expressions using `sensitive()` retain their HCL types. The `file()` function requires a file-backed HCL document. Quote ambiguous values to force strings:
 
 ```bash
 CLI_FEATURES=NextMode=true uds bundle dev deploy ./my-bundle \
@@ -986,7 +996,7 @@ Replace `<ARCH>` with the target architecture, such as `amd64` or `arm64`.
 
 ## Included documentation: docs/how-to-guides/verify-keyless-package-signatures.mdx
 
-<!-- Source SHA256: 64831ad762d83a3c09d17b841ac71c72d5e6d9fdb48f51bdc1243dfc925db335 -->
+<!-- Source SHA256: 980f8a9581f2683b0a6b60d40427a960e38ef7d7c47f9d118a7a604bd17cc4d1 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -1048,7 +1058,7 @@ packages:
    packages:
      - name: init
        repository: ghcr.io/zarf-dev/packages/init
-       ref: v0.89.0
+       ref: v1.0.1
        keylessVerification:
          certificateIdentityRegexp: https://github\.com/zarf-dev/zarf/\.github/workflows/release\.yml@refs/tags/v\d+\.\d+\.\d+
          certificateOIDCIssuer: https://token.actions.githubusercontent.com

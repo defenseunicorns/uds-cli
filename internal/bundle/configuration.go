@@ -10,15 +10,16 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/function"
 )
 
 const (
@@ -40,6 +41,7 @@ type UDSBundleConfig struct {
 	Options               *ConfigOptions         `hcl:"options,block"`
 	SignatureVerification *SignatureVerification `hcl:"signature_verification,block"`
 	Variables             Variables              // populated after decode from Remain
+	SensitiveOptions      map[string]bool
 	SensitiveVariables    map[string]bool
 	Remain                hcl.Body `hcl:",remain"` // captures variables and any other unstructured top-level attributes
 }
@@ -76,8 +78,7 @@ type ConfigOptions struct {
 // It uses gohcl.DecodeBody to decode the options block via HCL struct tags on
 // UDSBundleConfig, and hcl:",remain" to capture the free-form variables attribute
 // which is then manually extracted and converted from cty.Value to Variables.
-// The context parameter is currently unused as none of the HCL parsing methods supports cancellation.
-func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSBundleConfig, error) {
+func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UDSBundleConfig, error) {
 	if filePath == "" {
 		return nil, EmptyParameterError{Name: "filePath"}
 	}
@@ -88,23 +89,26 @@ func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSB
 
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
 	if hclDiagnostics.HasErrors() {
-		return nil, safeHCLParseError(ErrParseConfig, filePath, hclDiagnostics)
+		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
 	}
-	evalContext := configEvalContext(filePath)
-
-	// Decode structured fields (options block) via gohcl; free-form content lands in Remain
+	scope := redact.FromContext(ctx)
+	evalContext := &hcl.EvalContext{Functions: hclFunctions(filepath.Dir(filePath), scope)}
 	cfg := &UDSBundleConfig{}
-	diags := gohcl.DecodeBody(hclFile.Body, evalContext, cfg)
-	if diags.HasErrors() {
-		if bodyContainsFunction(hclFile.Body, "sensitive") {
-			return nil, fmt.Errorf("%w from %q: invalid structured field at %s", ErrDecodeConfig, filePath, hclDiagnosticLocation(diags))
+	diags := decodeStructured(hclFile, evalContext, cfg, scope, func(block, name string) {
+		if block == "options" {
+			if cfg.SensitiveOptions == nil {
+				cfg.SensitiveOptions = make(map[string]bool)
+			}
+			cfg.SensitiveOptions[name] = true
 		}
-		return nil, fmt.Errorf("%w from %q: %w", ErrDecodeConfig, filePath, diags)
+	})
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("%w from %q: %w", ErrDecodeConfig, filePath, NewHCLDiagnosticError(diags))
 	}
 
 	// Extract the free-form variables attribute from Remain
 	if cfg.Remain != nil {
-		vars, sensitive, err := extractVariablesFromRemain(cfg.Remain, variableEvalContext(filePath), filePath)
+		vars, sensitive, err := extractVariablesFromRemain(cfg.Remain, evalContext, filePath, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -115,10 +119,28 @@ func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSB
 	return cfg, nil
 }
 
+// SensitiveValues returns the resolved text of marked options using their HCL field names.
+func (o ConfigOptions) SensitiveValues(names map[string]bool) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	var result []string
+	fields := reflect.ValueOf(o)
+	for i := 0; i < fields.NumField(); i++ {
+		name, _, _ := strings.Cut(fields.Type().Field(i).Tag.Get("hcl"), ",")
+		if names[name] {
+			if text := fmt.Sprint(fields.Field(i).Interface()); text != "" {
+				result = append(result, text)
+			}
+		}
+	}
+	return result
+}
+
 // extractVariablesFromRemain extracts the optional "variables" attribute from the
 // remaining HCL body. Variables are free-form (arbitrary nesting of scalars and objects),
 // so they can't be decoded via struct tags and must be manually converted from cty.Value.
-func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, source string) (Variables, map[string]bool, error) {
+func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
 	schema := &hcl.BodySchema{
 		Attributes: []hcl.AttributeSchema{
 			{Name: "variables", Required: false},
@@ -127,10 +149,7 @@ func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, sou
 
 	content, _, diags := body.PartialContent(schema)
 	if diags.HasErrors() {
-		if bodyContainsFunction(body, "sensitive") {
-			return nil, nil, fmt.Errorf("%w from %q: invalid variable body at %s", ErrReadVariables, source, hclDiagnosticLocation(diags))
-		}
-		return nil, nil, fmt.Errorf("%w from %q: %w", ErrReadVariables, source, diags)
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrReadVariables, source, NewHCLDiagnosticError(diags))
 	}
 
 	attr, ok := content.Attributes["variables"]
@@ -138,13 +157,18 @@ func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, sou
 		return nil, nil, nil
 	}
 
-	val, diags := attr.Expr.Value(evalContext)
+	return evaluateVariables(attr.Expr, evalContext, source, scope)
+}
+
+func evaluateVariables(expr hcl.Expression, evalContext *hcl.EvalContext, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
+	val, diags := expr.Value(evalContext)
 	if diags.HasErrors() {
-		if expressionContainsFunction(attr.Expr, "sensitive") {
-			return nil, nil, fmt.Errorf("evaluating sensitive variables in %q: %w", source, ErrEvaluateVariables)
-		}
-		return nil, nil, fmt.Errorf("%w from %q: %w", ErrEvaluateVariables, source, diags)
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrEvaluateVariables, source, NewHCLDiagnosticError(diags))
 	}
+	return decodeVariables(val, source, scope)
+}
+
+func decodeVariables(val cty.Value, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
 	sensitive := markedTopLevelVariables(val)
 	val, _ = val.UnmarkDeep()
 
@@ -158,6 +182,7 @@ func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, sou
 		return nil, nil, fmt.Errorf("variables must be an object, got %T: %w", goVal, ErrInvalidVariables)
 	}
 
+	scope.Add(m.SensitiveValues(sensitive)...)
 	return m, sensitive, nil
 }
 
@@ -178,35 +203,6 @@ func markedTopLevelVariables(val cty.Value) map[string]bool {
 	return sensitive
 }
 
-func safeHCLParseError(kind error, path string, diags hcl.Diagnostics) error {
-	return fmt.Errorf("%w %q: invalid HCL at %s", kind, path, hclDiagnosticLocation(diags))
-}
-
-func hclDiagnosticLocation(diags hcl.Diagnostics) string {
-	for _, diag := range diags {
-		if diag.Subject != nil {
-			return fmt.Sprintf("line %d, column %d", diag.Subject.Start.Line, diag.Subject.Start.Column)
-		}
-	}
-	return "an unknown location"
-}
-
-func bodyContainsFunction(body hcl.Body, name string) bool {
-	syntaxBody, ok := body.(*hclsyntax.Body)
-	if !ok {
-		return false
-	}
-	found := false
-	_ = hclsyntax.VisitAll(syntaxBody, func(node hclsyntax.Node) hcl.Diagnostics {
-		call, ok := node.(*hclsyntax.FunctionCallExpr)
-		if ok && call.Name == name {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-
 // ctyValueToGo recursively converts a cty.Value to a Go value.
 // Supported cty types: String → string, Number → float64, Bool → bool,
 // Object → Variables (recursive), Tuple/List/Set → []any (recursive).
@@ -220,7 +216,6 @@ func bodyContainsFunction(body hcl.Body, name string) bool {
 // surfacing here is therefore a contract violation, and we let the loud-fail
 // default branch report it as an unsupported variable type.
 func ctyValueToGo(val cty.Value) (any, error) {
-	val, _ = val.Unmark()
 	if val.IsNull() {
 		return nil, fmt.Errorf("null values are not supported in config: %w", ErrInvalidVariables)
 	}
@@ -275,66 +270,69 @@ func ctyValueToGo(val cty.Value) (any, error) {
 
 // ParseSetVariables parses key=value CLI entries into deploy-time variables.
 // Booleans, numbers, lists, objects, and explicitly quoted strings use HCL
-// syntax; all other values are treated as unquoted strings.
-func ParseSetVariables(entries []string) (Variables, error) {
+// syntax, as do expressions containing sensitive(). Other values are unquoted strings.
+func ParseSetVariables(ctx context.Context, entries []string) (Variables, map[string]bool, error) {
 	variables := make(Variables, len(entries))
+	var sensitive map[string]bool
+	evalContext := &hcl.EvalContext{Functions: hclFunctions("", redact.FromContext(ctx))}
 	for _, entry := range entries {
 		key, rawValue, found := strings.Cut(entry, "=")
 		key = strings.TrimSpace(key)
 		rawValue = strings.TrimSpace(rawValue)
 		if !found || key == "" || rawValue == "" {
-			return nil, errors.New("invalid --set value; expected key=value")
+			return nil, nil, errors.New("invalid --set value; expected key=value")
 		}
 
-		value, err := parseSetValue(rawValue)
+		value, marked, err := parseSetValue(rawValue, evalContext)
 		if err != nil {
-			return nil, fmt.Errorf("parsing --set variable %q: %w", key, err)
+			return nil, nil, fmt.Errorf("parsing --set variable %q: %w", key, err)
 		}
 		variables[key] = value
+		if marked {
+			if sensitive == nil {
+				sensitive = make(map[string]bool)
+			}
+			sensitive[key] = true
+		}
 	}
-	return variables, nil
+	return variables, sensitive, nil
 }
 
-func parseSetValue(raw string) (any, error) {
+func parseSetValue(raw string, evalContext *hcl.EvalContext) (any, bool, error) {
 	requiresHCL := raw == "true" || raw == "false" || raw == "null" ||
 		strings.HasPrefix(raw, `"`) || strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, "{")
 
+	requiresHCL = requiresHCL || hasSensitiveCallTokens([]byte(raw))
 	expr, diags := hclsyntax.ParseExpression([]byte(raw), "--set", hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
 		if !requiresHCL {
-			return raw, nil
+			return raw, false, nil
 		}
-		return nil, fmt.Errorf("parsing HCL --set value: %w", ErrInvalidVariables)
+		return nil, false, fmt.Errorf("parsing HCL --set value: %w: %w", ErrInvalidVariables, NewHCLDiagnosticError(diags))
 	}
-	value, diags := expr.Value(&hcl.EvalContext{})
+	value, diags := expr.Value(evalContext)
 	if diags.HasErrors() {
 		if !requiresHCL {
-			return raw, nil
+			return raw, false, nil
 		}
-		return nil, fmt.Errorf("evaluating HCL --set value: %w", ErrInvalidVariables)
+		return nil, false, fmt.Errorf("evaluating HCL --set value: %w: %w", ErrInvalidVariables, NewHCLDiagnosticError(diags))
 	}
 	if !requiresHCL && value.Type() != cty.Number {
-		return raw, nil
+		return raw, false, nil
 	}
 
+	value, marks := value.UnmarkDeep()
 	converted, err := ctyValueToGo(value)
 	if err != nil {
-		return nil, fmt.Errorf("converting --set value: %w", ErrInvalidVariables)
+		return nil, false, fmt.Errorf("converting --set value: %w", ErrInvalidVariables)
 	}
-	return converted, nil
+	return converted, marks.Has(sensitiveMark), nil
 }
 
 // ParseDefaults reads a defaults file from disk and validates it.
 // A valid defaults file contains at most one top-level attribute named "variables"
-// and no blocks. Returns the parsed Variables, or nil if the file has no variables.
-// The context parameter is currently unused as none of the HCL parsing methods supports cancellation.
-func ParseDefaults(ctx context.Context, path string) (Variables, error) {
-	variables, _, err := ParseDefaultsWithSensitivity(ctx, path)
-	return variables, err
-}
-
-// ParseDefaultsWithSensitivity reads defaults variables and their top-level sensitivity metadata.
-func ParseDefaultsWithSensitivity(_ context.Context, path string) (Variables, map[string]bool, error) {
+// and no blocks. It returns the variables and their top-level sensitivity marks.
+func ParseDefaults(ctx context.Context, path string) (Variables, map[string]bool, error) {
 	if path == "" {
 		return nil, nil, EmptyParameterError{Name: "path"}
 	}
@@ -342,35 +340,24 @@ func ParseDefaultsWithSensitivity(_ context.Context, path string) (Variables, ma
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
-	return parseDefaultsContentWithSensitivity(src, path, true)
+	return parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
 }
 
-// ParseDefaultsBytes parses defaults HCL without enabling file-backed expressions.
-func ParseDefaultsBytes(ctx context.Context, src []byte) (Variables, error) {
-	variables, _, err := ParseDefaultsBytesWithSensitivity(ctx, src)
-	return variables, err
-}
-
-// ParseDefaultsBytesWithSensitivity parses defaults HCL and returns top-level sensitivity metadata.
-func ParseDefaultsBytesWithSensitivity(_ context.Context, src []byte) (Variables, map[string]bool, error) {
+// ParseDefaultsBytes returns defaults variables and their top-level sensitivity without enabling file-backed expressions.
+func ParseDefaultsBytes(ctx context.Context, src []byte) (Variables, map[string]bool, error) {
 	if len(src) == 0 {
 		return nil, nil, EmptyParameterError{Name: "src"}
 	}
-	return parseDefaultsContentWithSensitivity(src, BundleDefaultsFileName, false)
+	return parseDefaultsContent(src, BundleDefaultsFileName, "", redact.FromContext(ctx))
 }
 
 // parseDefaultsContent decodes variables from defaults HCL content.
-func parseDefaultsContent(src []byte, path string) (Variables, error) {
-	variables, _, err := parseDefaultsContentWithSensitivity(src, path, true)
-	return variables, err
-}
-
-func parseDefaultsContentWithSensitivity(src []byte, path string, allowFile bool) (Variables, map[string]bool, error) {
+func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope) (Variables, map[string]bool, error) {
 	hclFile, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
-		return nil, nil, safeHCLParseError(ErrParseDefaults, path, diags)
+		return nil, nil, fmt.Errorf("%w %q: %w", ErrParseDefaults, path, NewHCLDiagnosticError(diags))
 	}
-	if !allowFile {
+	if baseDir == "" {
 		if err := rejectFileFunctionWithoutSourcePath(hclFile, "defaults.uds.hcl"); err != nil {
 			return nil, nil, err
 		}
@@ -379,10 +366,7 @@ func parseDefaultsContentWithSensitivity(src []byte, path string, allowFile bool
 	// JustAttributes rejects any blocks (e.g. options {}).
 	attrs, diags := hclFile.Body.JustAttributes()
 	if diags.HasErrors() {
-		if bodyContainsFunction(hclFile.Body, "sensitive") {
-			return nil, nil, fmt.Errorf("%w %q at %s", ErrInvalidDefaults, path, hclDiagnosticLocation(diags))
-		}
-		return nil, nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, diags)
+		return nil, nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, NewHCLDiagnosticError(diags))
 	}
 
 	// Only "variables" is allowed at the top level.
@@ -397,35 +381,8 @@ func parseDefaultsContentWithSensitivity(src []byte, path string, allowFile bool
 		return nil, nil, nil
 	}
 
-	evalContext := &hcl.EvalContext{Functions: map[string]function.Function{"sensitive": sensitiveFunction()}}
-	if allowFile {
-		evalContext = variableEvalContext(path)
-	}
-	val, diags := attr.Expr.Value(evalContext)
-	if diags.HasErrors() {
-		if expressionContainsFunction(attr.Expr, "sensitive") {
-			return nil, nil, fmt.Errorf("evaluating sensitive variables in %q: %w", path, ErrEvaluateVariables)
-		}
-		return nil, nil, fmt.Errorf("%w in %q: %w", ErrEvaluateVariables, path, diags)
-	}
-	sensitive := markedTopLevelVariables(val)
-	hasSensitive := val.ContainsMarked()
-	val, _ = val.UnmarkDeep()
-
-	goVal, err := ctyValueToGo(val)
-	if err != nil {
-		if hasSensitive {
-			return nil, nil, fmt.Errorf("converting sensitive variables from %q: %w", path, ErrConvertVariables)
-		}
-		return nil, nil, fmt.Errorf("%w from %q: %w", ErrConvertVariables, path, err)
-	}
-
-	m, ok := goVal.(Variables)
-	if !ok {
-		return nil, nil, fmt.Errorf("variables must be an object, got %T: %w", goVal, ErrInvalidVariables)
-	}
-
-	return m, sensitive, nil
+	evalContext := &hcl.EvalContext{Functions: hclFunctions(baseDir, scope)}
+	return evaluateVariables(attr.Expr, evalContext, path, scope)
 }
 
 // MergeVariables deep-merges variables from overrides into base, returning a new Variables map.

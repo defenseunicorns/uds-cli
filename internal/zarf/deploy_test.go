@@ -24,8 +24,9 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/convert"
-	"github.com/zarf-dev/zarf/src/api/v1alpha1"
+	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Exercise component filtering for supported v1alpha1 packages.
 	zarflogger "github.com/zarf-dev/zarf/src/pkg/logger"
 	"github.com/zarf-dev/zarf/src/pkg/packager"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
@@ -360,7 +361,7 @@ func TestTemplateValuesFiles(t *testing.T) {
 				inputPaths = append(inputPaths, writeTempYAML(t, content))
 			}
 
-			outPaths, err := templateValuesFiles(t.Context(), inputPaths, tt.vars, t.TempDir(), false)
+			outPaths, err := templateValuesFiles(t.Context(), inputPaths, tt.vars, t.TempDir())
 
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
@@ -540,7 +541,7 @@ func TestBuildComponentFilter(t *testing.T) {
 	requiredFalse := false
 
 	// Helper to extract component names from filter result
-	componentNames := func(components []v1alpha1.ZarfComponent) []string {
+	componentNames := func(components []api.Component) []string {
 		names := make([]string, len(components))
 		for i, c := range components {
 			names[i] = c.Name
@@ -611,6 +612,24 @@ func TestBuildComponentFilter(t *testing.T) {
 			wantNames: []string{"required-comp", "opt-a"},
 		},
 		{
+			name:               "later wildcard includes previously excluded optional component",
+			optionalComponents: []string{"-opt-a", "*"},
+			zarfComponents: []v1alpha1.ZarfComponent{
+				{Name: "required-comp", Required: &requiredTrue},
+				{Name: "opt-a"},
+			},
+			wantNames: []string{"required-comp", "opt-a"},
+		},
+		{
+			name:               "later exclusion overrides wildcard",
+			optionalComponents: []string{"*", "-opt-a"},
+			zarfComponents: []v1alpha1.ZarfComponent{
+				{Name: "required-comp", Required: &requiredTrue},
+				{Name: "opt-a"},
+			},
+			wantNames: []string{"required-comp"},
+		},
+		{
 			name:               "explicitly-false required treated as optional",
 			optionalComponents: []string{},
 			zarfComponents: []v1alpha1.ZarfComponent{
@@ -639,13 +658,48 @@ func TestBuildComponentFilter(t *testing.T) {
 				Components: tt.zarfComponents,
 			}
 
-			selectedDefinition, err := filters.Apply(convert.PackageFromV1alpha1(pkg), filter)
+			selectedDefinition, err := filters.Apply(convert.PackageFromV1alpha1(pkg), filter) //nolint:staticcheck // Convert the v1alpha1 fixture for canonical filtering.
 			if tt.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantNames, componentNames(convert.PackageToV1alpha1(selectedDefinition).Components))
+			assert.Equal(t, tt.wantNames, componentNames(selectedDefinition.Components))
+		})
+	}
+}
+
+func TestDeployPackageVariablesFollowPackageAPIVersion(t *testing.T) {
+	for _, apiVersion := range []string{"zarf.dev/v1alpha1", "zarf.dev/v1beta1"} {
+		t.Run(apiVersion, func(t *testing.T) {
+			pkgDir := t.TempDir()
+			writeMinimalZarfPackage(t, pkgDir, "app")
+			if apiVersion == "zarf.dev/v1beta1" {
+				definition := "apiVersion: zarf.dev/v1beta1\nkind: ZarfPackageConfig\nmetadata:\n  name: app\n  version: 1.0.0\nbuild:\n  architecture: amd64\n  aggregateChecksum: " + emptySHA256 + "\ncomponents: []\n"
+				require.NoError(t, os.WriteFile(filepath.Join(pkgDir, layout.ZarfYAML), []byte(definition), 0o600))
+			}
+			valuesFile := writeTempYAML(t, "domain: '{{ .vars.domain }}'\n")
+			config := newDeployTestConfig(1)
+			config.Variables = bundleinternal.Variables{"domain": "example.test"}
+			called := false
+			err := NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{
+				Name: "app", Source: pkgDir, ValuesFiles: []string{valuesFile},
+			}, DeployPackageOptions{
+				Config:    config,
+				BundleDir: t.TempDir(),
+				ClusterDeployFn: func(_ context.Context, l *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+					called = true
+					assert.Equal(t, "example.test", opts.Values["domain"])
+					if apiVersion == "zarf.dev/v1beta1" {
+						assert.Empty(t, opts.SetVariables)
+					} else {
+						assert.Equal(t, map[string]string{"DOMAIN": "example.test"}, opts.SetVariables)
+					}
+					return opts.Validate(l.Definition())
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, called)
 		})
 	}
 }
@@ -748,7 +802,7 @@ func TestDeployPackageSensitiveVariablesSuppressBackendOutput(t *testing.T) {
 	assert.Contains(t, callerLogs.String(), "deploying zarf package to cluster")
 }
 
-func TestDeployPackageUnmarkedVariablesKeepBackendOutput(t *testing.T) {
+func TestDeployPackageUnmarkedVariablesSuppressBackendOutput(t *testing.T) {
 	const canary = "unmarked-canary-value"
 	transformedCanary := strings.ToUpper(canary)
 	pkgDir := t.TempDir()
@@ -770,9 +824,9 @@ func TestDeployPackageUnmarkedVariablesKeepBackendOutput(t *testing.T) {
 	})
 
 	require.ErrorIs(t, err, ErrDeployPackage)
-	assert.Contains(t, err.Error(), transformedCanary)
-	assert.Contains(t, callerLogs.String(), transformedCanary)
-	assert.Contains(t, callerLogs.String(), "backend diagnostic")
+	assert.NotContains(t, err.Error(), transformedCanary)
+	assert.NotContains(t, callerLogs.String(), transformedCanary)
+	assert.NotContains(t, callerLogs.String(), "backend diagnostic")
 }
 
 func TestPrepareValuesAndVariablesSanitizesFileErrors(t *testing.T) {
@@ -814,15 +868,10 @@ func TestPrepareValuesAndVariablesSanitizesFileErrors(t *testing.T) {
 				_, _, err := NewZarfDeployer(iostreams.IOStreams{}, nil).prepareValuesAndVariables(t.Context(), iostreams.IOStreams{}, pkg, opts)
 				require.ErrorIs(t, err, tt.wantError)
 				assert.Contains(t, err.Error(), `package "app"`)
-				assert.Contains(t, err.Error(), filepath.Base(valuesPath))
-				shouldExpose := !sensitive && !errors.Is(tt.wantError, ErrParseValues)
-				if shouldExpose {
-					assert.Contains(t, err.Error(), tt.canary)
-				} else {
-					for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-						assert.NotContains(t, cause.Error(), tt.canary)
-					}
+				if !errors.Is(tt.wantError, ErrParseValues) {
+					assert.Contains(t, err.Error(), filepath.Base(valuesPath))
 				}
+				assertRedactedErrorTree(t, err, tt.canary)
 				entries, readErr := os.ReadDir(tmpDir)
 				require.NoError(t, readErr)
 				assert.Empty(t, entries)
@@ -979,12 +1028,8 @@ func TestDeployPackagePreservesContextErrors(t *testing.T) {
 				for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 					assert.Equal(t, errors.Is(backendErr, cause), errors.Is(err, cause))
 				}
-				if sensitive {
-					assertRedactedErrorTree(t, err, canary)
-					assert.NotErrorIs(t, err, backendErr)
-				} else {
-					assert.ErrorIs(t, err, backendErr)
-				}
+				assertRedactedErrorTree(t, err, canary)
+				assert.NotErrorIs(t, err, backendErr)
 			})
 		}
 	}
@@ -1005,7 +1050,7 @@ func assertRedactedErrorTree(t *testing.T, err error, canary string) {
 	}
 }
 
-func TestSensitiveTemplatePreservesContextErrors(t *testing.T) {
+func TestTemplatePreservesContextErrors(t *testing.T) {
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			const canary = "template-secret-canary"
@@ -1013,7 +1058,7 @@ func TestSensitiveTemplatePreservesContextErrors(t *testing.T) {
 			vars := bundleinternal.Variables{"value": func() (string, error) {
 				return "", fmt.Errorf("%s: %w", canary, cause)
 			}}
-			_, err := templateValuesFiles(t.Context(), []string{valuesPath}, vars, t.TempDir(), true)
+			_, err := templateValuesFiles(t.Context(), []string{valuesPath}, vars, t.TempDir())
 			require.ErrorIs(t, err, ErrRenderValues)
 			require.ErrorIs(t, err, cause)
 			assertRedactedErrorTree(t, err, canary)

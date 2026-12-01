@@ -1,16 +1,16 @@
 ---
 title: Next HCL helper functions
-description: Reference the helper functions available in file-backed Next bundle, defaults, and config HCL files.
+description: Reference the HCL helper functions available in UDS CLI Next bundle and deploy configuration.
 sidebar:
   order: 4.600
 ---
 
-Next supports `file()` in file-backed `bundle.uds.hcl`, `defaults.uds.hcl`, and `config.uds.hcl` inputs. It supports `sensitive()` only for values in the `variables` object of `defaults.uds.hcl` and `config.uds.hcl`. These are the only registered HCL helper functions; `base64encode()` and `base64decode()` are not available. These HCL functions do not extend Go text/template functions used in package values files.
+Next registers `file()` and `sensitive()` as HCL helper functions. `file()` is available in file-backed `bundle.uds.hcl`, `defaults.uds.hcl`, and `config.uds.hcl` inputs. `sensitive()` is available in evaluated expressions throughout `bundle.uds.hcl` and `config.uds.hcl`, in `variables` in `defaults.uds.hcl`, and in deploy `--set` expressions. `base64encode()` and `base64decode()` are not available. These HCL functions do not extend Go text/template functions used in package values files.
 
 | Function | Supported context |
 |---|---|
 | `file(path)` | Expressions in file-backed `bundle.uds.hcl`; `variables` in file-backed `defaults.uds.hcl`; string-valued expressions throughout file-backed `config.uds.hcl`, including options and trust fields. |
-| `sensitive(value)` | Values inside `variables` in `defaults.uds.hcl` and `config.uds.hcl`. |
+| `sensitive(value)` | Evaluated expressions in `bundle.uds.hcl` and `config.uds.hcl`; `variables` in `defaults.uds.hcl`; deploy `--set` expressions. |
 
 ## `file(path)`
 
@@ -28,7 +28,7 @@ The path must exist and identify a regular file containing valid UTF-8. A missin
 
 ## `sensitive(value)`
 
-`sensitive(value)` accepts one value of any supported variable type, returns that value unchanged, and marks it sensitive. Use it inside `variables` in `config.uds.hcl` or `defaults.uds.hcl`:
+`sensitive(value)` accepts a value, returns it unchanged, and marks it sensitive. Use it in any evaluated expression in `bundle.uds.hcl` or `config.uds.hcl`, inside `variables` in `defaults.uds.hcl`, or in a deploy `--set` expression:
 
 ```hcl title="config.uds.hcl"
 variables = {
@@ -39,11 +39,11 @@ variables = {
 
 For the file-backed example, create `secrets/password.txt` beside `config.uds.hcl`.
 
-A mark anywhere inside a top-level variable marks that entire variable. Sensitivity metadata survives defaults, config, and `--set` merging. `--set` values cannot call `sensitive()`; mark the corresponding value in a HCL variables file.
+A mark anywhere inside a top-level variable marks that entire variable. Sensitivity metadata survives defaults, config, and `--set` merging.
 
 Sensitivity is metadata, not encryption. The value passed to templates and Zarf is unchanged. Marked values are omitted from CLI-managed deployment diagnostics and errors, and exact known values are redacted from standard logs. Redaction can miss transformed or partial values, or redact matching text in unrelated logs; direct stdout/stderr and explicit loggers that bypass the standard logger are not covered. Materializing `sensitive(file(...))` embeds the file contents as plaintext while preserving the sensitivity mark.
 
-Calling `sensitive()` outside the `variables` object in those two files is invalid. In particular, it is not available in `bundle.uds.hcl` or structured config fields such as `options` and `signature_verification`.
+In `defaults.uds.hcl`, `sensitive()` is valid only inside `variables`. In `bundle.uds.hcl` and `config.uds.hcl`, it is available in evaluated expressions, including structured config fields such as `options` and `signature_verification`.
 
 ## Related documentation
 
