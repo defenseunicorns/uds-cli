@@ -4,6 +4,7 @@
 package modify
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -326,6 +327,85 @@ func TestDiffLargeTextChanges(t *testing.T) {
 	}
 }
 
+func TestDiffUsesCompleteCoarsePatchAboveMatchingLimit(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "source.txt")
+	body := strings.Repeat("a\n", maxMatchLines/2)
+	before, after := body+"old", body+"new"
+	require.NoError(t, os.WriteFile(name, []byte(before), 0o600))
+	require.NoError(t, captureBaseline(t.Context(), dir, "amd64", "", digest.FromString("package").String(), "package.tar.zst"))
+	require.NoError(t, os.WriteFile(name, []byte(after), 0o600))
+
+	result, err := Diff(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, result.Changes, 1)
+	require.NotNil(t, result.Changes[0].Patch)
+	chunks := result.Changes[0].Patch.Chunks()
+	require.Len(t, chunks, 2)
+	assert.Equal(t, gitdiff.Delete, chunks[0].Type())
+	assert.Equal(t, gitdiff.Add, chunks[1].Type())
+	assert.Equal(t, before, chunks[0].Content(), "coarse patch must retain the full original text")
+	assert.Equal(t, after, chunks[1].Content(), "coarse patch must retain the full current text")
+}
+
+func TestDiffReportsChangesWhenInlineBudgetRunsOut(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{name: "bytes", text: strings.Repeat("a", inlinePatchBudget*2/3)},
+		{name: "many short lines", text: strings.Repeat("a\n", inlinePatchBudget/100)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, captureBaseline(t.Context(), dir, "amd64", "", digest.FromString("package").String(), "package.tar.zst"))
+			for _, name := range []string{"a.txt", "b.txt"} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(tc.text), 0o600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "z.txt"), []byte("small edit\n"), 0o600))
+			result, err := Diff(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, result.Changes, 3)
+			assert.NotNil(t, result.Changes[0].Patch)
+			omitted := result.Changes[1]
+			assert.Equal(t, "b.txt", omitted.Path())
+			assert.Equal(t, "added", omitted.Status())
+			assert.True(t, omitted.TextOmitted)
+			assert.Nil(t, omitted.Patch)
+			assert.Equal(t, digest.FromString(tc.text).String(), omitted.After.Digest)
+			assert.Contains(t, renderPatch(t, result.Changes[2].Patch), "+small edit\n")
+		})
+	}
+}
+
+func TestDiffValidatesLargeUnchangedAndRenamedTextWithoutChargingPatchBudget(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, newPath := filepath.Join(dir, "old.txt"), filepath.Join(dir, "new.txt")
+	require.NoError(t, os.WriteFile(oldPath, bytes.Repeat([]byte{'a'}, inlinePatchBudget+1), 0o600))
+	require.NoError(t, captureBaseline(t.Context(), dir, "amd64", "", digest.FromString("package").String(), "package.tar.zst"))
+	result, err := Diff(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, result.Changes)
+
+	require.NoError(t, os.Rename(oldPath, newPath))
+	result, err = Diff(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, result.Changes, 1)
+	assert.Equal(t, "renamed", result.Changes[0].Status())
+	assert.Nil(t, result.Changes[0].Patch)
+
+	baseline := filepath.Join(dir, ".uds", "baseline", "old.txt")
+	file, err := os.OpenFile(baseline, os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = file.WriteString("b")
+	require.NoError(t, file.Close())
+	require.NoError(t, err)
+	result, err = Diff(t.Context(), dir)
+	require.ErrorContains(t, err, "invalid text baseline")
+	assert.Equal(t, DiffResult{}, result)
+	require.NoError(t, os.Remove(newPath))
+	result, err = Diff(t.Context(), dir)
+	require.ErrorContains(t, err, "invalid text baseline", "omitting an oversized deletion must not hide baseline corruption")
+	assert.Equal(t, DiffResult{}, result)
+}
+
 func TestDiffRenames(t *testing.T) {
 	const text = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n"
 	const edited = "alpha\nbravo\ncharlie\ndelta\necho\nupdated\n"
@@ -433,7 +513,7 @@ func TestDiffTextRenameCandidates(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
 		original, current, edited int
-		oversized                 int
+		oversized, padding        int
 		duplicate                 bool
 		wantRenamed               int
 	}{
@@ -443,6 +523,8 @@ func TestDiffTextRenameCandidates(t *testing.T) {
 		{name: "approximate at limit", original: 101, current: 101, edited: 100, wantRenamed: 101},
 		{name: "approximate above limit", original: 102, current: 102, edited: 101, wantRenamed: 1},
 		{name: "oversized candidates excluded from count", original: 102, current: 102, edited: 101, oversized: 1, wantRenamed: 101},
+		{name: "approximate below work limit", original: 3, current: 3, edited: 2, padding: textRenameSizeLimit - 128, wantRenamed: 3},
+		{name: "approximate above work limit", original: 4, current: 4, edited: 3, padding: textRenameSizeLimit - 128, wantRenamed: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := func(i int, revision string) []byte {
@@ -452,6 +534,11 @@ func TestDiffTextRenameCandidates(t *testing.T) {
 				contents := fmt.Appendf(nil, "file %d\nalpha %d\nbravo %d\ncharlie %d\ndelta %d\necho %d\n%s\n", i, i, i, i, i, i, revision)
 				if i < tc.oversized {
 					contents = append(contents, strings.Repeat("a", 1<<20)...)
+				}
+				if tc.padding > 0 {
+					const alphabet = "abcdefghijklmnopqrstuvwxyz"
+					letter := i % len(alphabet)
+					contents = append(contents, strings.Repeat(alphabet[letter:letter+1], tc.padding)...)
 				}
 				return contents
 			}

@@ -93,6 +93,12 @@ Reassembly does not prove deployment behavior. Validate the recreated artifact i
 
 ## Troubleshooting
 
+### The report omits a text patch
+
+**Symptom:** `package mod diff` lists a changed file but says `Text patch omitted` instead of showing the edits.
+
+**Solution:** From the directory you passed to `package mod diff`, compare the `original` and `working` paths listed under the message with a diff tool of your choice. If only one text path is listed, open that file to inspect the available text. Leave the original under `.uds/baseline` unchanged.
+
 ### The baseline is missing, corrupt, or uses another format
 
 **Symptom:** `package mod diff` reports missing or invalid metadata, an incomplete or corrupt text baseline, or an unsupported metadata format version.

@@ -16,32 +16,26 @@ import (
 const (
 	textRenameLimit     = 100
 	textRenameSizeLimit = 1 << 20
+	textRenameWorkLimit = 16 << 20
 )
 
-func detectRenames(ctx context.Context, changes []FileChange, texts map[string][]byte) ([]FileChange, error) {
+func detectRenames(ctx context.Context, changes []FileChange, texts diffTexts) ([]FileChange, error) {
 	type identity struct {
 		kind, digest string
 		size         int64
 	}
 	type candidates struct{ deleted, added []int }
 	exact := make(map[identity]*candidates)
-	byPath := make(map[string]int)
-	var textDeleted, textAdded int
 	for i, change := range changes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if change.Before != nil && change.After != nil {
 			continue
 		}
 		record := change.Before
 		if record == nil {
 			record = change.After
-		}
-		byPath[record.Path] = i
-		if record.Kind == "text" && record.Size <= textRenameSizeLimit {
-			if change.Before != nil {
-				textDeleted++
-			} else {
-				textAdded++
-			}
 		}
 		key := identity{kind: record.Kind, digest: record.Digest, size: record.Size}
 		if exact[key] == nil {
@@ -67,27 +61,28 @@ func detectRenames(ctx context.Context, changes []FileChange, texts map[string][
 			}
 			before, after := group.deleted[i], group.added[i]
 			mates[before], mates[after] = after, before
-			if key.kind == "text" && key.size <= textRenameSizeLimit {
-				textDeleted--
-				textAdded--
-			}
 		}
 	}
-	if textDeleted > 0 && textAdded > 0 && max(textDeleted, textAdded) <= textRenameLimit {
+	if candidates := approximateCandidates(changes, mates); len(candidates) > 0 {
 		store := memory.NewStorage()
-		var candidates object.Changes
-		for i, change := range changes {
-			if _, matched := mates[i]; matched {
-				continue
-			}
-			name := change.Path()
-			contents, ok := texts[name]
-			if !ok || len(contents) > textRenameSizeLimit {
-				continue
-			}
+		byPath := make(map[string]int, len(candidates))
+		gitChanges := make(object.Changes, 0, len(candidates))
+		for _, i := range candidates {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			change := changes[i]
+			record := change.Before
+			if record == nil {
+				record = change.After
+			}
+			name := record.Path
+			contents, err := texts.read(ctx, record, change.Before != nil, true)
+			if err != nil {
+				return nil, err
+			}
+			texts.candidates[name] = contents
+			byPath[name] = i
 			entry, err := textRenameEntry(store, name, contents)
 			if err != nil {
 				return nil, fmt.Errorf("preparing text rename candidate %q: %w", name, err)
@@ -98,13 +93,16 @@ func detectRenames(ctx context.Context, changes []FileChange, texts map[string][
 			} else {
 				candidate.To = entry
 			}
-			candidates = append(candidates, candidate)
+			gitChanges = append(gitChanges, candidate)
 		}
 		options := *object.DefaultDiffTreeOptions
 		// Exact matches are already paired; only unmatched text at or below the
 		// per-file size limit reaches Go-Git's bounded approximate comparison.
 		options.RenameLimit = textRenameLimit
-		detected, err := object.DetectRenames(candidates, &options)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		detected, err := object.DetectRenames(gitChanges, &options)
 		if err != nil {
 			return nil, fmt.Errorf("detecting text renames: %w", err)
 		}
@@ -118,6 +116,9 @@ func detectRenames(ctx context.Context, changes []FileChange, texts map[string][
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if len(mates) == 0 {
+		return changes, nil
+	}
 	result := make([]FileChange, 0, len(changes)-len(mates)/2)
 	// Renames keep the deleted path's position, preserving inventory order.
 	for i, change := range changes {
@@ -130,23 +131,43 @@ func detectRenames(ctx context.Context, changes []FileChange, texts map[string][
 			}
 			change.After = changes[after].After
 		}
-		if change.Status() != "modified" {
-			var oldText, newText []byte
-			if change.Before != nil {
-				oldText = texts[change.Before.Path]
-			}
-			if change.After != nil {
-				newText = texts[change.After.Path]
-			}
-			var err error
-			change.Patch, err = textPatch(ctx, change, oldText, newText)
-			if err != nil {
-				return nil, fmt.Errorf("comparing text for %q: %w", change.Path(), err)
-			}
-		}
 		result = append(result, change)
 	}
 	return result, nil
+}
+
+func approximateCandidates(changes []FileChange, mates map[int]int) []int {
+	var candidates []int
+	var deleted, added, deletedBytes, addedBytes int64
+	for i, change := range changes {
+		if _, matched := mates[i]; matched || change.Before != nil && change.After != nil {
+			continue
+		}
+		record := change.Before
+		if record == nil {
+			record = change.After
+		}
+		if record.Kind != "text" || record.Size > textRenameSizeLimit {
+			continue
+		}
+		if change.Before != nil {
+			deleted++
+			deletedBytes += record.Size
+		} else {
+			added++
+			addedBytes += record.Size
+		}
+		// Go-Git scores every eligible pair synchronously and can rebuild the
+		// destination index for each source. Charge both sides of every pair.
+		if max(deleted, added) > textRenameLimit || deleted*addedBytes+added*deletedBytes > textRenameWorkLimit {
+			return nil
+		}
+		candidates = append(candidates, i)
+	}
+	if deleted == 0 || added == 0 {
+		return nil
+	}
+	return candidates
 }
 
 func textRenameEntry(store *memory.Storage, name string, contents []byte) (object.ChangeEntry, error) {

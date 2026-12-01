@@ -104,6 +104,10 @@ func inventoryFile(ctx context.Context, root *os.Root, name string) (kind, check
 		return "", "", 0, err
 	}
 	defer file.Close()
+	return inventoryContents(ctx, file)
+}
+
+func inventoryContents(ctx context.Context, file io.Reader) (kind, checksum string, size int64, err error) {
 	hash := sha256.New()
 	var classifier textClassifier
 	buffer := make([]byte, 32*1024)

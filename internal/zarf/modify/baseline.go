@@ -21,7 +21,8 @@ import (
 	"github.com/opencontainers/go-digest"
 )
 
-const baselineDir = "baseline"
+// BaselineDir is the worktree-relative directory containing original text files.
+const BaselineDir = disassemblyMetadataDir + "/baseline"
 
 func captureBaseline(ctx context.Context, sourceDir, architecture, flavor, packageDigest, source string) error {
 	root, err := os.OpenRoot(sourceDir)
@@ -41,7 +42,7 @@ func captureBaseline(ctx context.Context, sourceDir, architecture, flavor, packa
 	if err := validateDisassemblyMetadata(metadata); err != nil {
 		return err
 	}
-	if err := root.MkdirAll(path.Join(disassemblyMetadataDir, baselineDir), helpers.ReadWriteExecuteUser); err != nil {
+	if err := root.MkdirAll(BaselineDir, helpers.ReadWriteExecuteUser); err != nil {
 		return fmt.Errorf("creating private baseline: %w", err)
 	}
 	for _, record := range records {
@@ -53,15 +54,15 @@ func captureBaseline(ctx context.Context, sourceDir, architecture, flavor, packa
 		}
 		// Recheck bytes while copying so a changed source cannot publish a
 		// baseline that disagrees with its inventory.
-		contents, err := readRecordedText(root, record)
-		if err != nil {
+		var contents bytes.Buffer
+		if err := verifyRecordedText(ctx, root, record, &contents); err != nil {
 			return fmt.Errorf("capturing baseline: %w", err)
 		}
-		name := path.Join(disassemblyMetadataDir, baselineDir, record.Path)
+		name := path.Join(BaselineDir, record.Path)
 		if err := root.MkdirAll(path.Dir(name), helpers.ReadWriteExecuteUser); err != nil {
 			return fmt.Errorf("creating baseline parent for %q: %w", record.Path, err)
 		}
-		if err := root.WriteFile(name, contents, helpers.ReadWriteUser); err != nil {
+		if err := root.WriteFile(name, contents.Bytes(), helpers.ReadWriteUser); err != nil {
 			return fmt.Errorf("writing baseline for %q: %w", record.Path, err)
 		}
 	}
@@ -128,25 +129,38 @@ func validateDisassemblyMetadata(metadata disassemblyMetadata) error {
 	return nil
 }
 
-func readRecordedText(root *os.Root, record FileRecord) ([]byte, error) {
+// verifyRecordedText checks the recorded file without retaining its contents
+// unless the caller supplies a destination for the verified bytes.
+func verifyRecordedText(ctx context.Context, root *os.Root, record FileRecord, dst io.Writer) error {
 	info, err := root.Lstat(record.Path)
 	if err != nil {
-		return nil, fmt.Errorf("reading text file %q: %w", record.Path, err)
+		return fmt.Errorf("reading text file %q: %w", record.Path, err)
 	}
 	if !info.Mode().IsRegular() || info.Size() != record.Size {
-		return nil, fmt.Errorf("text file %q does not match its recorded type or size", record.Path)
+		return fmt.Errorf("text file %q does not match its recorded type or size", record.Path)
 	}
 	file, err := root.Open(record.Path)
 	if err != nil {
-		return nil, fmt.Errorf("opening text file %q: %w", record.Path, err)
+		return fmt.Errorf("opening text file %q: %w", record.Path, err)
 	}
 	defer file.Close()
-	contents, err := io.ReadAll(io.LimitReader(file, record.Size+1))
+	reader := io.LimitReader(file, record.Size)
+	if dst != nil {
+		reader = io.TeeReader(reader, dst)
+	}
+	kind, checksum, size, err := inventoryContents(ctx, reader)
 	if err != nil {
-		return nil, fmt.Errorf("reading text file %q: %w", record.Path, err)
+		return fmt.Errorf("reading text file %q: %w", record.Path, err)
 	}
-	if int64(len(contents)) != record.Size || digest.FromBytes(contents).String() != record.Digest || !utf8.Valid(contents) || bytes.IndexByte(contents, 0) >= 0 {
-		return nil, fmt.Errorf("text file %q does not match its recorded digest, size, or classification", record.Path)
+	// Probe separately so a file growing after Lstat cannot defeat the size
+	// check, and the read limit does not need to add one to a persisted int64.
+	var extra [1]byte
+	n, err := io.ReadFull(file, extra[:])
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading text file %q: %w", record.Path, err)
 	}
-	return contents, nil
+	if n != 0 || size != record.Size || checksum != record.Digest || kind != "text" {
+		return fmt.Errorf("text file %q does not match its recorded digest, size, or classification", record.Path)
+	}
+	return nil
 }

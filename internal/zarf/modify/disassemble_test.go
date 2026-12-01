@@ -246,30 +246,37 @@ func TestDisassembleRoundTripsCollidingManifestBasenames(t *testing.T) {
 	assert.Equal(t, rendered, gotRendered)
 }
 
-func TestDisassembleRejectsNonUTF8FilenamesWithoutPublishingOutput(t *testing.T) {
-	// JSON replaces invalid UTF-8 with U+FFFD, so a rewritten baseline path
-	// could not identify the generated file. Reject it before publishing output.
-	sourceDir := copyFixture(t, "flavored")
-	assetDir := filepath.Join(sourceDir, "payload.txt")
-	require.NoError(t, os.Remove(assetDir))
-	require.NoError(t, os.Mkdir(assetDir, 0o700))
-	err := os.WriteFile(filepath.Join(assetDir, "non-utf8-\xff"), []byte("text\n"), 0o600)
-	if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
-		t.Skipf("test filesystem does not support non-UTF-8 filenames: %v", err)
+func TestDisassembleRejectsUnsupportedFilenamesWithoutPublishingOutput(t *testing.T) {
+	for _, tc := range []struct{ name, filename, wantError string }{
+		// Backslashes are valid in Linux and macOS filenames but not in inventory paths.
+		{name: "backslash", filename: `non-portable\name`, wantError: "contains backslash"},
+		// JSON would replace invalid UTF-8, losing the identity of the file.
+		{name: "non-UTF-8", filename: "non-utf8-\xff", wantError: "use a UTF-8 relative path without backslashes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sourceDir := copyFixture(t, "flavored")
+			assetDir := filepath.Join(sourceDir, "payload.txt")
+			require.NoError(t, os.Remove(assetDir))
+			require.NoError(t, os.Mkdir(assetDir, 0o700))
+			err := os.WriteFile(filepath.Join(assetDir, tc.filename), []byte("text\n"), 0o600)
+			if tc.name == "non-UTF-8" && (errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL)) {
+				t.Skipf("test filesystem does not support non-UTF-8 filenames: %v", err)
+			}
+			require.NoError(t, err)
+			pkgLayout := assembleTestPackage(t, sourceDir, load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
+			t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
+			archivePath, err := pkgLayout.Archive(t.Context(), t.TempDir(), 0)
+			require.NoError(t, err)
+			parent := t.TempDir()
+			outputDir := filepath.Join(parent, "source")
+			_, err = Disassemble(t.Context(), Options{PackageOptions: testPackageOptions(t), Source: archivePath, OutputDir: outputDir})
+			require.ErrorContains(t, err, tc.wantError)
+			assert.NoDirExists(t, outputDir)
+			entries, err := os.ReadDir(parent)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "failed disassembly must not publish source or leave staging behind")
+		})
 	}
-	require.NoError(t, err)
-	pkgLayout := assembleTestPackage(t, sourceDir, load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
-	t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
-	archivePath, err := pkgLayout.Archive(t.Context(), t.TempDir(), 0)
-	require.NoError(t, err)
-	parent := t.TempDir()
-	outputDir := filepath.Join(parent, "source")
-	_, err = Disassemble(t.Context(), Options{PackageOptions: testPackageOptions(t), Source: archivePath, OutputDir: outputDir})
-	require.ErrorContains(t, err, "use a UTF-8 relative path")
-	assert.NoDirExists(t, outputDir)
-	entries, err := os.ReadDir(parent)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "baseline failure must not publish source or leave staging behind")
 }
 
 func TestDisassemblePullsOCIPackage(t *testing.T) {
@@ -483,7 +490,7 @@ func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 			assert.Equal(t, "offline", metadata.Flavor)
 			assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
 			if tc.metadataOverride != "" {
-				require.NoError(t, root.RemoveAll(disassemblyMetadataDir+"/"+baselineDir))
+				require.NoError(t, root.RemoveAll(BaselineDir))
 				require.NoError(t, root.WriteFile(disassemblyMetadataDir+"/"+disassemblyMetadataFile, []byte(tc.metadataOverride+"\n"), helpers.ReadWriteUser))
 				diff, err := Diff(t.Context(), outputDir)
 				require.ErrorContains(t, err, tc.diffError)

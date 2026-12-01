@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +18,11 @@ import (
 	gitdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
 	"github.com/go-git/go-git/v5/utils/diff"
 	"github.com/sergi/go-diff/diffmatchpatch"
+)
+
+const (
+	inlinePatchBudget = 16 << 20
+	maxMatchLines     = 100_000
 )
 
 // DiffResult describes the source package identity and changes from its baseline.
@@ -29,11 +36,13 @@ type DiffResult struct {
 // FileChange describes an added, deleted, modified, or renamed source path.
 // At least one of Before and After must be present; they retain the original
 // and current paths and metadata.
-// Patch contains unified text changes, or nil when the text is unchanged.
+// Patch contains inline text changes. TextOmitted marks a text change reported
+// by metadata only because its patch exceeds the remaining inline budget.
 type FileChange struct {
-	Before *FileRecord
-	After  *FileRecord
-	Patch  *TextPatch
+	Before      *FileRecord
+	After       *FileRecord
+	Patch       *TextPatch
+	TextOmitted bool
 }
 
 // Path returns the original path when present, otherwise the added path.
@@ -76,7 +85,7 @@ func Diff(ctx context.Context, sourceDir string) (DiffResult, error) {
 	if err := validateDisassemblyMetadata(metadata); err != nil {
 		return DiffResult{}, err
 	}
-	baseline, err := root.OpenRoot(disassemblyMetadataDir + "/" + baselineDir)
+	baseline, err := root.OpenRoot(BaselineDir)
 	if err != nil {
 		return DiffResult{}, fmt.Errorf("opening text baseline: %w; restore the original .uds directory", err)
 	}
@@ -85,71 +94,151 @@ func Diff(ctx context.Context, sourceDir string) (DiffResult, error) {
 	if err != nil {
 		return DiffResult{}, err
 	}
+	changes, err := compareInventories(ctx, metadata.Files, working)
+	if err != nil {
+		return DiffResult{}, err
+	}
+	texts := diffTexts{baseline: baseline, working: root, candidates: make(map[string][]byte)}
+	changes, err = detectRenames(ctx, changes, texts)
+	if err != nil {
+		return DiffResult{}, err
+	}
 	result := DiffResult{PackageDigest: metadata.PackageDigest, SourceHint: metadata.SourceHint}
-	// Keep unmatched text for rename detection and patch encoding without
-	// rereading either tree.
-	texts := make(map[string][]byte)
-	for before, after := 0, 0; before < len(metadata.Files) || after < len(working); {
+	budget := int64(inlinePatchBudget)
+	for _, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return DiffResult{}, err
 		}
-		var change FileChange
-		switch {
-		case after == len(working) || before < len(metadata.Files) && metadata.Files[before].Path < working[after].Path:
-			change = FileChange{Before: &metadata.Files[before]}
-			before++
-		case before == len(metadata.Files) || working[after].Path < metadata.Files[before].Path:
-			change = FileChange{After: &working[after]}
-			after++
-		default:
-			old, current := &metadata.Files[before], &working[after]
-			before++
-			after++
-			change = FileChange{Before: old, After: current}
-		}
-		// Validate every stored text file, including unchanged paths, before reporting
-		// anything. A matching working file cannot hide an incomplete baseline.
-		var oldText, newText []byte
-		if change.Before != nil && change.Before.Kind == "text" {
-			oldText, err = readRecordedText(baseline, *change.Before)
-			if err != nil {
-				return DiffResult{}, fmt.Errorf("invalid text baseline: %w; restore the original .uds directory", err)
+		unchanged := change.Before != nil && change.After != nil && *change.Before == *change.After
+		// Unchanged text and exact text renames still require baseline validation,
+		// but neither contributes bytes to the report.
+		if unchanged {
+			if _, err := texts.read(ctx, change.Before, true, false); err != nil {
+				return DiffResult{}, err
 			}
-		}
-		if change.Before != nil && change.After != nil && *change.Before == *change.After {
 			continue
 		}
-		if change.After != nil && change.After.Kind == "text" {
-			newText, err = readRecordedText(root, *change.After)
-			if err != nil {
-				return DiffResult{}, fmt.Errorf("source changed during comparison: %w; retry with a stable source tree", err)
+		remaining := budget
+		exactText := sameText(change.Before, change.After)
+		if !exactText {
+			for _, record := range []*FileRecord{change.Before, change.After} {
+				if record != nil && record.Kind == "text" {
+					if record.Size > remaining {
+						change.TextOmitted = true
+						break
+					}
+					remaining -= record.Size
+				}
 			}
 		}
-		switch {
-		case change.Before == nil:
-			if change.After.Kind == "text" {
-				texts[change.After.Path] = newText
-			}
-		case change.After == nil:
-			if change.Before.Kind == "text" {
-				texts[change.Before.Path] = oldText
-			}
-		default:
-			change.Patch, err = textPatch(ctx, change, oldText, newText)
-			if err != nil {
-				return DiffResult{}, fmt.Errorf("comparing text for %q: %w", change.Path(), err)
+		keep := !exactText && !change.TextOmitted
+		oldText, err := texts.read(ctx, change.Before, true, keep)
+		if err != nil {
+			return DiffResult{}, err
+		}
+		newText, err := texts.read(ctx, change.After, false, keep)
+		if err != nil {
+			return DiffResult{}, err
+		}
+		if keep {
+			lines := textLines(oldText) + textLines(newText)
+			// Short lines also cost memory: Go-Git creates per-line hunk
+			// operations in addition to retaining the text itself.
+			remaining -= 64 * int64(lines)
+			change.TextOmitted = remaining < 0
+			if !change.TextOmitted {
+				change.Patch, err = textPatch(ctx, change, oldText, newText, lines)
+				if err != nil {
+					return DiffResult{}, fmt.Errorf("comparing text for %q: %w", change.Path(), err)
+				}
+				budget = remaining
 			}
 		}
 		result.Changes = append(result.Changes, change)
 	}
-	result.Changes, err = detectRenames(ctx, result.Changes, texts)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return DiffResult{}, err
 	}
 	return result, nil
 }
 
-func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) (*TextPatch, error) {
+func compareInventories(ctx context.Context, baseline, working []FileRecord) ([]FileChange, error) {
+	var changes []FileChange
+	for before, after := 0, 0; before < len(baseline) || after < len(working); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var change FileChange
+		switch {
+		case after == len(working) || before < len(baseline) && baseline[before].Path < working[after].Path:
+			change = FileChange{Before: &baseline[before]}
+			before++
+		case before == len(baseline) || working[after].Path < baseline[before].Path:
+			change = FileChange{After: &working[after]}
+			after++
+		default:
+			change = FileChange{Before: &baseline[before], After: &working[after]}
+			before++
+			after++
+		}
+		changes = append(changes, change)
+	}
+	return changes, nil
+}
+
+// diffTexts holds only the verified bytes loaded early for approximate renames.
+// Other text is read on demand, and verification alone does not retain bytes.
+type diffTexts struct {
+	baseline, working *os.Root
+	candidates        map[string][]byte
+}
+
+func (t diffTexts) read(ctx context.Context, record *FileRecord, before, keep bool) ([]byte, error) {
+	if record == nil || record.Kind != "text" {
+		return nil, nil
+	}
+	if data, ok := t.candidates[record.Path]; ok {
+		delete(t.candidates, record.Path)
+		if keep {
+			return data, nil
+		}
+		return nil, nil
+	}
+	root := t.working
+	if before {
+		root = t.baseline
+	}
+	var contents bytes.Buffer
+	var dst io.Writer
+	if keep {
+		dst = &contents
+	}
+	if err := verifyRecordedText(ctx, root, *record, dst); err != nil {
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
+		if before {
+			return nil, fmt.Errorf("invalid text baseline: %w; restore the original .uds directory", err)
+		}
+		return nil, fmt.Errorf("source changed during comparison: %w; retry with a stable source tree", err)
+	}
+	return contents.Bytes(), nil
+}
+
+func sameText(before, after *FileRecord) bool {
+	return before != nil && after != nil && before.Kind == "text" && after.Kind == "text" &&
+		before.Size == after.Size && before.Digest == after.Digest
+}
+
+func textLines(text []byte) int {
+	lines := bytes.Count(text, []byte{'\n'})
+	if len(text) != 0 && text[len(text)-1] != '\n' {
+		lines++
+	}
+	return lines
+}
+
+func textPatch(ctx context.Context, change FileChange, oldText, newText []byte, lines int) (*TextPatch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -163,9 +252,20 @@ func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) 
 	if change.After != nil && change.After.Kind == "text" {
 		to = strconv.Quote("b/" + change.After.Path)
 	}
-	// Bound synchronous matching so cancellation is observed without leaving a
-	// worker behind. If the budget runs out, Go-Git emits coarser delete/insert
-	// chunks for unmatched regions without dropping content.
+	patch := &TextPatch{header: fmt.Sprintf("--- %s\n+++ %s\n", from, to)}
+	// Go-Git tokenizes before its timer starts, and its distinct line IDs must
+	// fit in Unicode. The inline budget already bounds bytes; bypass the
+	// tokenizer when the line count exceeds a safe matching input size.
+	if len(oldText) == 0 || len(newText) == 0 || lines > maxMatchLines {
+		if len(oldText) > 0 {
+			patch.chunks = append(patch.chunks, diffmatchpatch.Diff{Type: diffmatchpatch.DiffDelete, Text: string(oldText)})
+		}
+		if len(newText) > 0 {
+			patch.chunks = append(patch.chunks, diffmatchpatch.Diff{Type: diffmatchpatch.DiffInsert, Text: string(newText)})
+		}
+		return patch, nil
+	}
+	// Go-Git emits coarser chunks for unmatched regions if matching times out.
 	matchBudget := 100 * time.Millisecond
 	if deadline, ok := ctx.Deadline(); ok {
 		matchBudget = min(matchBudget, time.Until(deadline))
@@ -173,11 +273,11 @@ func textPatch(ctx context.Context, change FileChange, oldText, newText []byte) 
 			return nil, context.DeadlineExceeded
 		}
 	}
-	chunks := diff.DoWithTimeout(string(oldText), string(newText), matchBudget)
+	patch.chunks = diff.DoWithTimeout(string(oldText), string(newText), matchBudget)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &TextPatch{header: fmt.Sprintf("--- %s\n+++ %s\n", from, to), chunks: chunks}, nil
+	return patch, nil
 }
 
 // TextPatch supplies anonymous content to Go-Git's encoder. UDS owns the quoted

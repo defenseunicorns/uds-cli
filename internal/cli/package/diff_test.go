@@ -21,7 +21,7 @@ import (
 
 func TestPrintDiffReportClean(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, printDiffReport(&out, modify.DiffResult{
+	require.NoError(t, printDiffReport(t.Context(), &out, modify.DiffResult{
 		PackageDigest: "sha256:package",
 		SourceHint:    "oci://registry.example/package:1.0.0",
 	}, false, false))
@@ -42,7 +42,7 @@ func TestPrintDiffReportChanges(t *testing.T) {
 		},
 	}
 	var out bytes.Buffer
-	require.NoError(t, printDiffReport(&out, result, false, false))
+	require.NoError(t, printDiffReport(t.Context(), &out, result, false, false))
 	assert.Equal(t, "Package source: \"\"\nPackage digest: \n\n"+
 		"modified \"a.bin\"\nold size 4 bytes\nold sha256:original\nnew size 8 bytes\nnew sha256:changed\n\n"+
 		"modified \"b-link\"\nold target \"old\"\nnew target \"new\"\n", out.String())
@@ -53,6 +53,7 @@ func TestPrintDiffReportMetadata(t *testing.T) {
 		name, status  string
 		before, after *modify.FileRecord
 		want          string
+		textOmitted   bool
 	}{
 		{
 			name: "binary same size", status: "modified",
@@ -83,6 +84,24 @@ func TestPrintDiffReportMetadata(t *testing.T) {
 		{
 			name: "deleted empty text", status: "deleted",
 			before: &modify.FileRecord{Kind: "text", Digest: "sha256:empty"},
+		},
+		{
+			name: "omitted text", status: "modified", textOmitted: true,
+			before: &modify.FileRecord{Kind: "text", Size: 4, Digest: "sha256:old"},
+			after:  &modify.FileRecord{Kind: "text", Size: 8, Digest: "sha256:new"},
+			want: "Text patch omitted. Inspect these files relative to the worktree:\n" +
+				"original: \".uds/baseline/source\"\nworking: \"source\"\n" +
+				"old size 4 bytes\nold sha256:old\nnew size 8 bytes\nnew sha256:new\n",
+		},
+		{
+			name: "omitted addition", status: "added", textOmitted: true,
+			after: &modify.FileRecord{Kind: "text", Size: 4, Digest: "sha256:new"},
+			want:  "Text patch omitted. Inspect these files relative to the worktree:\nworking: \"source\"\nsize 4 bytes\nsha256:new\n",
+		},
+		{
+			name: "omitted deletion", status: "deleted", textOmitted: true,
+			before: &modify.FileRecord{Kind: "text", Size: 4, Digest: "sha256:old"},
+			want:   "Text patch omitted. Inspect these files relative to the worktree:\noriginal: \".uds/baseline/source\"\nsize 4 bytes\nsha256:old\n",
 		},
 		{
 			name: "text to binary", status: "modified",
@@ -138,10 +157,10 @@ func TestPrintDiffReportMetadata(t *testing.T) {
 			if tc.after != nil {
 				tc.after.Path = "source"
 			}
-			result := modify.DiffResult{Changes: []modify.FileChange{{Before: tc.before, After: tc.after}}}
+			result := modify.DiffResult{Changes: []modify.FileChange{{Before: tc.before, After: tc.after, TextOmitted: tc.textOmitted}}}
 			for _, color := range []bool{false, true} {
 				var out bytes.Buffer
-				require.NoError(t, printDiffReport(&out, result, true, !color))
+				require.NoError(t, printDiffReport(t.Context(), &out, result, true, !color))
 				want := tc.status + " \"source\"\n" + tc.want
 				if color {
 					want = "\x1b[1m" + strings.ReplaceAll(strings.TrimSuffix(want, "\n"), "\n", "\x1b[m\n\x1b[1m") + "\x1b[m\n"
@@ -154,18 +173,27 @@ func TestPrintDiffReportMetadata(t *testing.T) {
 
 func TestPrintDiffReportRenames(t *testing.T) {
 	for _, tc := range []struct {
-		kind, metadata string
+		name, kind, metadata string
+		textOmitted          bool
 	}{
-		{kind: "binary", metadata: "sha256:same\n"},
-		{kind: "text"},
+		{name: "binary", kind: "binary", metadata: "sha256:same\n"},
+		{name: "text", kind: "text"},
+		{
+			name: "omitted text", kind: "text", textOmitted: true,
+			metadata: "Text patch omitted. Inspect these files relative to the worktree:\n" +
+				"original: \".uds/baseline/old\\n\\\"name\"\nworking: \"new name\"\nold sha256:same\nnew sha256:edited\n",
+		},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			before := modify.FileRecord{Path: "old\n\"name", Kind: tc.kind, Size: 4, Digest: "sha256:same"}
 			after := modify.FileRecord{Path: "new name", Kind: tc.kind, Size: 4, Digest: "sha256:same"}
-			result := modify.DiffResult{Changes: []modify.FileChange{{Before: &before, After: &after}}}
+			if tc.textOmitted {
+				after.Digest = "sha256:edited"
+			}
+			result := modify.DiffResult{Changes: []modify.FileChange{{Before: &before, After: &after, TextOmitted: tc.textOmitted}}}
 			for _, color := range []bool{false, true} {
 				var out bytes.Buffer
-				require.NoError(t, printDiffReport(&out, result, true, !color))
+				require.NoError(t, printDiffReport(t.Context(), &out, result, true, !color))
 				want := "renamed \"old\\n\\\"name\" -> \"new name\"\n" + tc.metadata
 				if color {
 					want = "\x1b[1m" + strings.ReplaceAll(strings.TrimSuffix(want, "\n"), "\n", "\x1b[m\n\x1b[1m") + "\x1b[m\n"
@@ -199,7 +227,7 @@ func TestPrintDiffReportEscapesTerminalContent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, printDiffReport(&out, result, tc.isTerminal, tc.noColor))
+			require.NoError(t, printDiffReport(t.Context(), &out, result, tc.isTerminal, tc.noColor))
 			report := out.String()
 			assert.Contains(t, report, "\n\\ No newline at end of file")
 			if !tc.isTerminal {
@@ -228,5 +256,5 @@ func TestPrintDiffReportWriteError(t *testing.T) {
 	reader, writer := io.Pipe()
 	require.NoError(t, reader.Close())
 	t.Cleanup(func() { require.NoError(t, writer.Close()) })
-	require.ErrorIs(t, printDiffReport(writer, modify.DiffResult{}, false, false), io.ErrClosedPipe)
+	require.ErrorIs(t, printDiffReport(t.Context(), writer, modify.DiffResult{}, false, false), io.ErrClosedPipe)
 }

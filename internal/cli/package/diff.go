@@ -4,8 +4,10 @@
 package packagecli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	"github.com/defenseunicorns/uds-cli/internal/cli/terminal"
@@ -30,14 +32,17 @@ func NewDiffCommand(streams iostreams.IOStreams) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printDiffReport(streams.Out(), result, streams.IsOutTerminal(), noColor)
+			return printDiffReport(cmd.Context(), streams.Out(), result, streams.IsOutTerminal(), noColor)
 		},
 	}
 	cmd.Flags().BoolVar(&noColor, "no-color", false, "disable color output")
 	return cmd
 }
 
-func printDiffReport(out io.Writer, result modify.DiffResult, isTerminal, noColor bool) error {
+func printDiffReport(ctx context.Context, out io.Writer, result modify.DiffResult, isTerminal, noColor bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var escape func(string) string
 	if isTerminal {
 		escape = terminal.EscapeText
@@ -47,34 +52,42 @@ func printDiffReport(out io.Writer, result modify.DiffResult, isTerminal, noColo
 		colors = gitdiff.NewColorConfig()
 		colors[gitdiff.Func] = colors[gitdiff.Frag]
 	}
-	var report strings.Builder
-	fmt.Fprintf(&report, "Package source: %q\nPackage digest: %s\n",
-		result.SourceHint, result.PackageDigest)
-	if len(result.Changes) == 0 {
-		report.WriteString("\nNo changes.\n")
+	if _, err := fmt.Fprintf(out, "Package source: %q\nPackage digest: %s\n", result.SourceHint, result.PackageDigest); err != nil {
+		return err
 	}
+	if len(result.Changes) == 0 {
+		_, err := io.WriteString(out, "\nNo changes.\n")
+		return err
+	}
+	encoder := gitdiff.NewUnifiedEncoder(out, gitdiff.DefaultContextLines).SetColor(colors)
 	for _, change := range result.Changes {
-		report.WriteByte('\n')
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var section strings.Builder
+		section.WriteByte('\n')
 		status := change.Status()
 		title := fmt.Sprintf("%s %q", status, change.Path())
 		if status == "renamed" {
 			title = fmt.Sprintf("renamed %q -> %q", change.Before.Path, change.After.Path)
 		}
-		writeDiffLine(&report, colors, gitdiff.Meta, title)
-		writeDiffMetadata(&report, colors, change)
+		writeDiffLine(&section, colors, gitdiff.Meta, title)
+		writeDiffMetadata(&section, colors, change)
 		if change.Patch != nil {
 			for header := range strings.SplitSeq(strings.TrimSuffix(change.Patch.Message(), "\n"), "\n") {
-				writeDiffLine(&report, colors, gitdiff.Meta, header)
+				writeDiffLine(&section, colors, gitdiff.Meta, header)
 			}
-			if err := gitdiff.NewUnifiedEncoder(&report, gitdiff.DefaultContextLines).SetColor(colors).Encode(change.Patch.Body(escape)); err != nil {
+		}
+		if _, err := io.WriteString(out, section.String()); err != nil {
+			return err
+		}
+		if change.Patch != nil {
+			if err := encoder.Encode(change.Patch.Body(escape)); err != nil {
 				return fmt.Errorf("encoding text diff for %q: %w", change.Path(), err)
 			}
 		}
 	}
-	// Keep Go-Git's missing-newline annotation uncolored.
-	text := strings.ReplaceAll(report.String(), "\n\\ No newline at end of file", colors.Reset(gitdiff.New)+"\n\\ No newline at end of file")
-	_, err := io.WriteString(out, text)
-	return err
+	return ctx.Err()
 }
 
 func writeDiffMetadata(report *strings.Builder, colors gitdiff.ColorConfig, change modify.FileChange) {
@@ -84,6 +97,15 @@ func writeDiffMetadata(report *strings.Builder, colors gitdiff.ColorConfig, chan
 	if typeChanged {
 		writeDiffLine(report, colors, gitdiff.Meta, "old type "+before.Kind)
 		writeDiffLine(report, colors, gitdiff.Meta, "new type "+after.Kind)
+	}
+	if change.TextOmitted {
+		writeDiffLine(report, colors, gitdiff.Meta, "Text patch omitted. Inspect these files relative to the worktree:")
+		if before != nil && before.Kind == "text" {
+			writeDiffLine(report, colors, gitdiff.Meta, fmt.Sprintf("original: %q", path.Join(modify.BaselineDir, before.Path)))
+		}
+		if after != nil && after.Kind == "text" {
+			writeDiffLine(report, colors, gitdiff.Meta, fmt.Sprintf("working: %q", after.Path))
+		}
 	}
 	for _, side := range []struct {
 		prefix string
@@ -100,7 +122,7 @@ func writeDiffMetadata(report *strings.Builder, colors gitdiff.ColorConfig, chan
 		if !paired {
 			prefix = ""
 		}
-		if record.Kind == "binary" {
+		if record.Kind == "binary" || change.TextOmitted && record.Kind == "text" {
 			if !paired || typeChanged || before.Size != after.Size {
 				writeDiffLine(report, colors, gitdiff.Meta, fmt.Sprintf("%ssize %d bytes", prefix, record.Size))
 			}
