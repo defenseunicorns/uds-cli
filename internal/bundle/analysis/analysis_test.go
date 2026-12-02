@@ -210,11 +210,11 @@ func TestLintInvalidVariablesSuppressOnlyExecution(t *testing.T) {
 	assert.NotContains(t, paths, filepath.Join(root, "missing-variable.yaml"))
 }
 
-func TestLintConfigAndDefaultsSyntaxLocations(t *testing.T) {
-	for _, name := range []string{"defaults.uds.hcl", "config.uds.hcl"} {
+func TestLintSyntaxLocations(t *testing.T) {
+	for _, name := range []string{"bundle.uds.hcl", "defaults.uds.hcl", "config.uds.hcl"} {
 		t.Run(name, func(t *testing.T) {
 			root := fixture(t, "")
-			path := put(t, root, name, "# Variables\nvariables = @\n")
+			path := put(t, root, name, "# Variables\nvariables = @\nother = @\n")
 			var opts Options
 			if name == "config.uds.hcl" {
 				opts.ConfigPath = path
@@ -223,9 +223,8 @@ func TestLintConfigAndDefaultsSyntaxLocations(t *testing.T) {
 			diagnostics, err := Lint(t.Context(), root, opts)
 			require.NoError(t, err)
 			require.NotEmpty(t, diagnostics)
-			assert.Equal(t, path, diagnostics[0].Path)
-			assert.Equal(t, 2, diagnostics[0].Line)
-			assert.Equal(t, 13, diagnostics[0].Column)
+			assert.Contains(t, diagnostics, Diagnostic{Path: path, Line: 2, Column: 13, Message: "Invalid character"})
+			assert.Contains(t, diagnostics, Diagnostic{Path: path, Line: 3, Column: 9, Message: "Invalid character"})
 		})
 	}
 }
@@ -337,6 +336,18 @@ func TestLintSourceAndDomainErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLintDependencyReferenceUnicodePosition prevents off-by-one columns when
+// converting HCL's grapheme positions to lint's Unicode code-point positions.
+func TestLintDependencyReferenceUnicodePosition(t *testing.T) {
+	root := fixture(t, "depends_on = [/* é😀é */ other.app]")
+	diagnostics, err := Lint(t.Context(), root, Options{})
+	require.NoError(t, err)
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, 9, diagnostics[0].Line)
+	assert.Equal(t, 28, diagnostics[0].Column)
+	assert.Equal(t, "invalid depends_on reference: must start with 'package'", diagnostics[0].Message)
 }
 
 func TestLintNoRecursionAndInputFailures(t *testing.T) {

@@ -18,8 +18,6 @@ import (
 	"github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // Options selects the evaluation inputs for one bundle.
@@ -143,10 +141,7 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 	if !architectureKnown {
 		// A broken config may select a different architecture. Report bundle
 		// syntax errors without evaluating sys.arch against the host.
-		_, diags := hclsyntax.ParseConfig(doc.text, doc.path, hcl.InitialPos)
-		if diags.HasErrors() {
-			diagnostics = append(diagnostics, doc.diagnostics(diags, "cannot parse bundle definition")...)
-		}
+		diagnostics = append(diagnostics, doc.syntaxDiagnostics()...)
 	} else if parsed, err := bundle.NewHCLParser(arch, iostreams.IOStreams{}).ParseBundleContent(ctx, doc.text, doc.path, root); err != nil {
 		diagnostics = append(diagnostics, doc.diagnostics(err, "cannot evaluate bundle definition")...)
 	} else {

@@ -140,23 +140,12 @@ func (e *LocalEvaluationError) Error() string {
 
 func (e *LocalEvaluationError) Unwrap() error { return e.Diagnostic }
 
-// InvalidPackageReferenceError identifies a malformed depends_on reference.
-type InvalidPackageReferenceError struct {
-	Range  hcl.Range
-	Reason string
-}
-
-func (e *InvalidPackageReferenceError) Error() string {
-	return fmt.Sprintf("invalid package reference at %s: %s: %v", e.Range, e.Reason, ErrInvalidPackageReference)
-}
-
-func (e *InvalidPackageReferenceError) Unwrap() error { return ErrInvalidPackageReference }
-
 // HCLDiagnosticError identifies an invalid HCL expression without retaining its source or evaluation context.
+// Line and Column use HCL coordinates; Byte is the zero-based source offset.
 type HCLDiagnosticError struct {
-	Line, Column int
-	reason       string
-	cause        error
+	Line, Column, Byte int
+	reason             string
+	cause              error
 }
 
 func (e *HCLDiagnosticError) Error() string {
@@ -168,6 +157,10 @@ func (e *HCLDiagnosticError) Message() string { return e.reason }
 
 func (e *HCLDiagnosticError) Unwrap() error { return e.cause }
 
+func newHCLDiagnosticError(pos hcl.Pos, reason string, cause error) *HCLDiagnosticError {
+	return &HCLDiagnosticError{Line: pos.Line, Column: pos.Column, Byte: pos.Byte, reason: reason, cause: cause}
+}
+
 // NewHCLDiagnosticError keeps a safe category and position from the first HCL error.
 func NewHCLDiagnosticError(diags hcl.Diagnostics) *HCLDiagnosticError {
 	result := &HCLDiagnosticError{reason: "invalid HCL"}
@@ -176,7 +169,7 @@ func NewHCLDiagnosticError(diags hcl.Diagnostics) *HCLDiagnosticError {
 			continue
 		}
 		if d.Subject != nil {
-			result.Line, result.Column = d.Subject.Start.Line, d.Subject.Start.Column
+			result.Line, result.Column, result.Byte = d.Subject.Start.Line, d.Subject.Start.Column, d.Subject.Start.Byte
 		}
 		switch d.Summary {
 		case "Missing required argument":

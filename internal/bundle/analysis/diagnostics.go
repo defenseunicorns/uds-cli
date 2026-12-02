@@ -46,46 +46,31 @@ func (d document) at(pos *hcl.Pos, message string) Diagnostic {
 	return result
 }
 
-func (d document) diagnostics(err error, fallback string) []Diagnostic {
-	diags, hasDiagnostics := errors.AsType[hcl.Diagnostics](err)
-	if !hasDiagnostics && (errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseConfig) || errors.Is(err, bundle.ErrParseDefaults)) {
-		// Recover syntax locations from the saved source when the parser
-		// returns a sanitized error without structured diagnostics.
-		_, diags = hclsyntax.ParseConfig(d.text, d.path, hcl.InitialPos)
+// syntaxDiagnostics collects all syntax errors from saved bytes. Parser summaries
+// contain no evaluated values; evaluation errors use HCLDiagnosticError instead.
+func (d document) syntaxDiagnostics() []Diagnostic {
+	_, diags := hclsyntax.ParseConfig(d.text, d.path, hcl.InitialPos)
+	var result []Diagnostic
+	for _, item := range diags {
+		if item.Severity != hcl.DiagError {
+			continue
+		}
+		var pos *hcl.Pos
+		if item.Subject != nil {
+			pos = &item.Subject.Start
+		}
+		result = append(result, d.at(pos, item.Summary))
 	}
-	if diags.HasErrors() {
-		var prefix string
-		switch {
-		case errors.Is(err, bundle.ErrInvalidPackageDependencies):
-			prefix = "depends_on must be a list of package references: "
-		case errors.Is(err, bundle.ErrInvalidPackageReference):
-			prefix = "depends_on entries must use package.<name>: "
-		}
-		result := make([]Diagnostic, 0, len(diags))
-		for _, item := range diags {
-			if item.Severity != hcl.DiagError {
-				continue
-			}
-			var pos *hcl.Pos
-			if item.Subject != nil {
-				pos = &item.Subject.Start
-			}
-			message := item.Summary
-			// Customize individual HCL messages known to exclude evaluated values.
-			switch item.Summary {
-			case "Missing required argument":
-				if item.Detail != "" {
-					message = item.Detail
-				}
-			}
-			result = append(result, d.at(pos, prefix+message))
-		}
-		return result
+	return result
+}
+
+func (d document) diagnostics(err error, fallback string) []Diagnostic {
+	if errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseConfig) || errors.Is(err, bundle.ErrParseDefaults) {
+		return d.syntaxDiagnostics()
 	}
 	var duplicate *bundle.DuplicateLocalError
 	var undefined *bundle.UndefinedLocalDependencyError
 	var cycle *bundle.CyclicLocalDependencyError
-	var reference *bundle.InvalidPackageReferenceError
 	var diagnostic *bundle.HCLDiagnosticError
 	switch {
 	case errors.As(err, &duplicate):
@@ -94,14 +79,16 @@ func (d document) diagnostics(err error, fallback string) []Diagnostic {
 		return []Diagnostic{d.at(&undefined.Position.Start, fmt.Sprintf("undefined local %q", undefined.Name))}
 	case errors.As(err, &cycle):
 		return []Diagnostic{d.at(nil, cycle.Error())}
-	case errors.As(err, &reference):
-		return []Diagnostic{d.at(&reference.Range.Start, "invalid depends_on reference: "+reference.Reason)}
 	case errors.As(err, &diagnostic):
 		message := diagnostic.Message()
 		if errors.Is(err, bundle.ErrInvalidPackageDependencies) {
 			message = "depends_on must be a list of package references: " + message
 		}
-		return []Diagnostic{{Path: d.path, Line: diagnostic.Line, Column: diagnostic.Column, Message: message}}
+		var pos *hcl.Pos
+		if diagnostic.Line > 0 {
+			pos = &hcl.Pos{Byte: diagnostic.Byte}
+		}
+		return []Diagnostic{d.at(pos, message)}
 	case errors.Is(err, bundle.ErrEvaluateVariables):
 		fallback = "cannot evaluate variables"
 	case errors.Is(err, bundle.ErrInvalidVariables), errors.Is(err, bundle.ErrConvertVariables):

@@ -479,17 +479,17 @@ func decodePackageDependsOn(body hcl.Body) ([]decodedPackageRef, error) {
 
 		// Validate the traversal structure: must be "package.<name>"
 		if len(traversal) != 2 {
-			return nil, &InvalidPackageReferenceError{Range: expr.Range(), Reason: "expected package.<name>"}
+			return nil, newHCLDiagnosticError(expr.Range().Start, "invalid depends_on reference: expected package.<name>", ErrInvalidPackageReference)
 		}
 
 		root, ok := traversal[0].(hcl.TraverseRoot)
 		if !ok || root.Name != "package" {
-			return nil, &InvalidPackageReferenceError{Range: expr.Range(), Reason: "must start with 'package'"}
+			return nil, newHCLDiagnosticError(expr.Range().Start, "invalid depends_on reference: must start with 'package'", ErrInvalidPackageReference)
 		}
 
 		attrStep, ok := traversal[1].(hcl.TraverseAttr)
 		if !ok {
-			return nil, &InvalidPackageReferenceError{Range: expr.Range(), Reason: "expected package.<name>"}
+			return nil, newHCLDiagnosticError(expr.Range().Start, "invalid depends_on reference: expected package.<name>", ErrInvalidPackageReference)
 		}
 
 		refs = append(refs, decodedPackageRef{
