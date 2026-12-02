@@ -6,7 +6,6 @@ package modify
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -66,7 +65,7 @@ func captureBaseline(ctx context.Context, sourceDir, architecture, flavor, packa
 			return fmt.Errorf("writing baseline for %q: %w", record.Path, err)
 		}
 	}
-	contents, err := json.MarshalIndent(metadata, "", "  ")
+	contents, err := marshalDisassemblyMetadata(metadata)
 	if err != nil {
 		return fmt.Errorf("marshaling disassembly metadata: %w", err)
 	}

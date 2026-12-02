@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -162,15 +164,16 @@ func TestDisassembleRoundTripsThroughZarfOffline(t *testing.T) {
 	assert.Contains(t, string(generatedYAML), "\ncomponents:\n  - name: app\n")
 	disassemblyJSON, err := os.ReadFile(filepath.Join(outputDir, disassemblyMetadataDir, disassemblyMetadataFile))
 	require.NoError(t, err)
-	var metadata disassemblyMetadata
+	var metadata disassemblyMetadataJSON
 	require.NoError(t, json.Unmarshal(disassemblyJSON, &metadata))
 	assert.Equal(t, disassemblyFormatVersion, metadata.FormatVersion)
 	assert.Equal(t, packageArchitecture, metadata.Architecture)
 	assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
 	assert.NotEmpty(t, metadata.Files)
 	for _, record := range metadata.Files {
-		assert.NotContains(t, record.Path, ".git")
-		assert.NotContains(t, record.Path, ".uds")
+		require.NotNil(t, record.Path)
+		assert.NotContains(t, *record.Path, ".git")
+		assert.NotContains(t, *record.Path, ".uds")
 	}
 	changed, err := Diff(t.Context(), outputDir)
 	require.NoError(t, err)
@@ -264,6 +267,49 @@ func TestDisassembleRejectsUnsupportedFilenamesWithoutPublishingOutput(t *testin
 	entries, err := os.ReadDir(parent)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "failed disassembly must not publish source or leave staging behind")
+}
+
+func TestDisassembleDiffPreservesNonUTF8Paths(t *testing.T) {
+	sourceDir := copyFixture(t, "flavored")
+	assetDir := filepath.Join(sourceDir, "payload.txt")
+	require.NoError(t, os.Remove(assetDir))
+	require.NoError(t, os.Mkdir(assetDir, 0o700))
+	const dir, name = "folder-\xff", "note-\xfe.txt"
+	err := os.Mkdir(filepath.Join(assetDir, dir), 0o700)
+	if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+		t.Skipf("test filesystem does not support non-UTF-8 filenames: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(assetDir, dir, name), []byte("original\n"), 0o600))
+	loadOpts := load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}
+	pkg := assembleTestPackage(t, sourceDir, loadOpts, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
+	t.Cleanup(func() { require.NoError(t, pkg.Cleanup()) })
+	archivePath, err := pkg.Archive(t.Context(), t.TempDir(), 0)
+	require.NoError(t, err)
+
+	outputDir := filepath.Join(t.TempDir(), "source")
+	_, err = Disassemble(t.Context(), Options{PackageOptions: testPackageOptions(t), Source: archivePath, OutputDir: outputDir})
+	require.NoError(t, err)
+	definition, err := load.PackageDefinition(t.Context(), outputDir, loadOpts)
+	require.NoError(t, err)
+	require.Len(t, definition.Components, 1)
+	require.Len(t, definition.Components[0].Files, 1)
+	nameInSource := filepath.Join(definition.Components[0].Files[0].Source, dir, name)
+	contents, err := os.ReadFile(filepath.Join(outputDir, BaselineDir, nameInSource))
+	require.NoError(t, err)
+	assert.Equal(t, "original\n", string(contents))
+	clean, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	assert.Empty(t, clean.Changes)
+
+	require.NoError(t, os.WriteFile(filepath.Join(outputDir, nameInSource), []byte("edited\n"), 0o600))
+	result, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	require.Len(t, result.Changes, 1)
+	assert.Equal(t, filepath.ToSlash(nameInSource), result.Changes[0].Path())
+	patch := renderPatch(t, result.Changes[0].Patch)
+	assert.Contains(t, patch, "folder-\\xff/note-\\xfe.txt")
+	assert.Contains(t, patch, "-original\n+edited\n")
 }
 
 func TestDisassemblePullsOCIPackage(t *testing.T) {

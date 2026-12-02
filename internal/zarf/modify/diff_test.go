@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
@@ -208,7 +208,7 @@ func TestDiffRejectsInvalidBaselineWithoutPartialResults(t *testing.T) {
 			metadata, err := readDisassemblyMetadata(root)
 			require.NoError(t, err)
 			tc.edit(t, dir, &metadata)
-			contents, err := json.Marshal(metadata)
+			contents, err := marshalDisassemblyMetadata(metadata)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ".uds/disassembly.json"), contents, 0o600))
 			before := snapshotTree(t, dir)
@@ -616,6 +616,39 @@ func TestDiffRejectsMetadataEscapesAndMalformedJSON(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestDiffRejectsInvalidEncodedInventoryPaths(t *testing.T) {
+	encoded := func(name string) string {
+		return fmt.Sprintf(`"pathBytes":%q`, base64.StdEncoding.EncodeToString([]byte(name)))
+	}
+	for _, tc := range []struct {
+		name, pathFields, want string
+	}{
+		{name: "both forms", pathFields: `"path":"file",` + encoded("file-\xff"), want: "expected exactly one"},
+		{name: "missing path", want: "expected exactly one"},
+		{name: "invalid base64", pathFields: `"pathBytes":"invalid!"`, want: "invalid base64"},
+		{name: "encoded UTF-8", pathFields: encoded("ordinary.txt"), want: "use path instead of pathBytes"},
+		{name: "decoded parent segment", pathFields: encoded("../file-\xff"), want: "invalid or unsorted inventory path"},
+		{name: "decoded absolute path", pathFields: encoded("/file-\xff"), want: "invalid or unsorted inventory path"},
+		{name: "decoded excluded path", pathFields: encoded(".uds/file-\xff"), want: "invalid or unsorted inventory path"},
+		{name: "decoded NUL", pathFields: encoded("file-\xff\x00"), want: "invalid or unsorted inventory path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, ".uds"), 0o700))
+			fields := tc.pathFields
+			if fields != "" {
+				fields += ","
+			}
+			metadata := fmt.Sprintf(`{"formatVersion":%q,"architecture":"amd64","packageDigest":%q,"files":[{%s"kind":"text","digest":%q}]}`,
+				disassemblyFormatVersion, digest.FromString("package"), fields, digest.FromString(""))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".uds/disassembly.json"), []byte(metadata), 0o600))
+			result, err := Diff(t.Context(), dir)
+			require.ErrorContains(t, err, tc.want)
+			assert.Equal(t, DiffResult{}, result)
+		})
+	}
+}
+
 func TestTextClassificationAcrossChunks(t *testing.T) {
 	for _, text := range []string{"", "ascii\n", "café—🦅🇺🇸", "a\x00b", "a\xff", "a\xe2\x82", strings.Repeat("a", 32767) + "🦅", strings.Repeat("a", 40000) + "\x00"} {
 		for _, size := range []int{1, 2, 3, 7, 32768} {
@@ -629,12 +662,6 @@ func TestTextClassificationAcrossChunks(t *testing.T) {
 			assert.Equal(t, wantBinary, classifier.binary || len(classifier.tail) > 0, "length %d chunk size %d", len(text), size)
 		}
 	}
-}
-
-func TestInventoryPathRejectsInvalidUTF8(t *testing.T) {
-	// JSON would replace the invalid byte, losing the identity of the file.
-	assert.False(t, validInventoryPath("assets/non-utf8-\xff.txt"))
-	assert.True(t, validInventoryPath("assets/café.txt"))
 }
 
 func TestCaptureBaselineRejectsUnrepresentableLinkTargets(t *testing.T) {

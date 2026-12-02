@@ -5,6 +5,7 @@ package modify
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zarf-dev/zarf/src/api"
 )
@@ -30,7 +32,36 @@ type disassemblyMetadata struct {
 	Flavor        string       `json:"flavor"`
 	PackageDigest string       `json:"packageDigest"`
 	SourceHint    string       `json:"sourceHint"`
-	Files         []FileRecord `json:"files"`
+	Files         []FileRecord `json:"-"`
+}
+
+// Keep path bytes in FileRecord; only the on-disk JSON chooses an encoding.
+type disassemblyMetadataJSON struct {
+	disassemblyMetadata
+	Files []fileRecordJSON `json:"files"`
+}
+
+type fileRecordJSON struct {
+	FileRecord
+	Path      *string `json:"path,omitempty"`
+	PathBytes *string `json:"pathBytes,omitempty"`
+}
+
+func marshalDisassemblyMetadata(metadata disassemblyMetadata) ([]byte, error) {
+	wire := disassemblyMetadataJSON{disassemblyMetadata: metadata}
+	if metadata.Files != nil {
+		wire.Files = make([]fileRecordJSON, 0, len(metadata.Files))
+		for _, record := range metadata.Files {
+			entry := fileRecordJSON{FileRecord: record}
+			if utf8.ValidString(record.Path) {
+				entry.Path = new(record.Path)
+			} else {
+				entry.PathBytes = new(base64.StdEncoding.EncodeToString([]byte(record.Path)))
+			}
+			wire.Files = append(wire.Files, entry)
+		}
+	}
+	return json.MarshalIndent(wire, "", "  ")
 }
 
 func normalizeMetadata(metadata *api.PackageMetadata) {
@@ -46,16 +77,20 @@ func readDisassemblyMetadata(root *os.Root) (disassemblyMetadata, error) {
 	if err != nil {
 		return disassemblyMetadata{}, fmt.Errorf("reading disassembly metadata: %w; use a source directory produced by disassembly with its original .uds directory", err)
 	}
+	if !utf8.Valid(contents) {
+		return disassemblyMetadata{}, errors.New("decoding disassembly metadata: expected UTF-8 JSON; restore the original .uds/disassembly.json")
+	}
 
 	decoder := json.NewDecoder(bytes.NewReader(contents))
 	decoder.DisallowUnknownFields()
-	var metadata disassemblyMetadata
-	if err := decoder.Decode(&metadata); err != nil {
+	var wire disassemblyMetadataJSON
+	if err := decoder.Decode(&wire); err != nil {
 		return disassemblyMetadata{}, fmt.Errorf("decoding disassembly metadata: %w; restore the original .uds/disassembly.json", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return disassemblyMetadata{}, errors.New("decoding disassembly metadata: unexpected trailing content; restore the original .uds/disassembly.json")
 	}
+	metadata := wire.disassemblyMetadata
 	switch metadata.FormatVersion {
 	case legacyDisassemblyFormatVersion, disassemblyFormatVersion:
 	default:
@@ -64,7 +99,35 @@ func readDisassemblyMetadata(root *os.Root) (disassemblyMetadata, error) {
 	if strings.TrimSpace(metadata.Architecture) == "" {
 		return disassemblyMetadata{}, errors.New("disassembly metadata architecture is required")
 	}
+	if wire.Files != nil {
+		metadata.Files = make([]FileRecord, 0, len(wire.Files))
+		for i, entry := range wire.Files {
+			name, err := entry.decodePath()
+			if err != nil {
+				return disassemblyMetadata{}, fmt.Errorf("decoding inventory path at entry %d: %w; restore the original .uds/disassembly.json", i+1, err)
+			}
+			entry.FileRecord.Path = name
+			metadata.Files = append(metadata.Files, entry.FileRecord)
+		}
+	}
 	return metadata, nil
+}
+
+func (e fileRecordJSON) decodePath() (string, error) {
+	if (e.Path == nil) == (e.PathBytes == nil) {
+		return "", errors.New("expected exactly one of path or pathBytes")
+	}
+	if e.Path != nil {
+		return *e.Path, nil
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(*e.PathBytes)
+	if err != nil {
+		return "", fmt.Errorf("invalid base64 pathBytes: %w", err)
+	}
+	if utf8.Valid(raw) {
+		return "", errors.New("use path instead of pathBytes for valid UTF-8 filenames")
+	}
+	return string(raw), nil
 }
 
 func validateOutputDir(outputDir string) error {

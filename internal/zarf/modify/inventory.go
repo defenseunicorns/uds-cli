@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -24,7 +25,7 @@ import (
 // FileRecord identifies one source file or symbolic link. A link's size and
 // digest describe its target string.
 type FileRecord struct {
-	Path   string `json:"path"`
+	Path   string `json:"-"`
 	Size   int64  `json:"size"`
 	Kind   string `json:"kind"`
 	Digest string `json:"digest"`
@@ -33,57 +34,78 @@ type FileRecord struct {
 
 func inventory(ctx context.Context, root *os.Root) ([]FileRecord, error) {
 	records := make([]FileRecord, 0)
-	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	var walk func(string) error
+	walk = func(dir string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if excludedPath(name) {
+		entries, err := readInventoryDir(root, dir)
+		if err != nil {
+			return fmt.Errorf("reading source directory %q: %w", dir, err)
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			name := path.Join(dir, entry.Name())
+			if excludedPath(name) {
+				continue
+			}
+			if !validInventoryPath(name) {
+				return fmt.Errorf("source path %q cannot be recorded; use a relative path without backslashes", name)
+			}
 			if entry.IsDir() {
-				return fs.SkipDir
+				if err := walk(name); err != nil {
+					return err
+				}
+				continue
 			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !validInventoryPath(name) {
-			return fmt.Errorf("source path %q cannot be recorded; use a UTF-8 relative path without backslashes", name)
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		record := FileRecord{Path: name}
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			record.Kind = "symlink"
-			record.Target, err = root.Readlink(name)
-			if err == nil && !utf8.ValidString(record.Target) {
-				err = fmt.Errorf("symbolic link target is not valid UTF-8; use a UTF-8 target so its identity can be recorded")
+			record, err := inventoryEntry(ctx, root, name, entry)
+			if err != nil {
+				return fmt.Errorf("inventorying %q: %w", name, err)
 			}
-			record.Size = int64(len(record.Target))
-			record.Digest = digest.FromString(record.Target).String()
-		case info.Mode().IsRegular():
-			record.Kind, record.Digest, record.Size, err = inventoryFile(ctx, root, name)
-		default:
-			err = fmt.Errorf("unsupported file type %s", info.Mode().Type())
+			records = append(records, record)
 		}
-		if err != nil {
-			return fmt.Errorf("inventorying %q: %w", name, err)
-		}
-		records = append(records, record)
 		return nil
-	})
-	if err != nil {
+	}
+	if err := walk("."); err != nil {
 		return nil, fmt.Errorf("inventorying source tree: %w", err)
 	}
-	// WalkDir visits directories lexically, but a directory's children can sort
-	// after its siblings (for example, a/z and a.txt). The persisted order is global.
 	slices.SortFunc(records, func(a, b FileRecord) int { return strings.Compare(a.Path, b.Path) })
 	return records, nil
+}
+
+// Unlike root.FS(), rooted file methods accept raw filename bytes on Unix.
+func readInventoryDir(root *os.Root, name string) ([]fs.DirEntry, error) {
+	dir, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.ReadDir(-1)
+}
+
+func inventoryEntry(ctx context.Context, root *os.Root, name string, entry fs.DirEntry) (FileRecord, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return FileRecord{}, err
+	}
+	record := FileRecord{Path: name}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		record.Kind = "symlink"
+		record.Target, err = root.Readlink(name)
+		if err == nil && !utf8.ValidString(record.Target) {
+			err = fmt.Errorf("symbolic link target is not valid UTF-8; use a UTF-8 target so its identity can be recorded")
+		}
+		record.Size = int64(len(record.Target))
+		record.Digest = digest.FromString(record.Target).String()
+	case info.Mode().IsRegular():
+		record.Kind, record.Digest, record.Size, err = inventoryFile(ctx, root, name)
+	default:
+		err = fmt.Errorf("unsupported file type %s", info.Mode().Type())
+	}
+	return record, err
 }
 
 func excludedPath(name string) bool {
@@ -159,5 +181,14 @@ func (c *textClassifier) add(p []byte) {
 }
 
 func validInventoryPath(name string) bool {
-	return fs.ValidPath(name) && utf8.ValidString(name) && name != "." && !strings.Contains(name, "\\") && !excludedPath(name)
+	// Keep the relative-component rules of fs.ValidPath without its UTF-8 check.
+	if name == "" || strings.ContainsAny(name, "\\\x00") || excludedPath(name) {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
