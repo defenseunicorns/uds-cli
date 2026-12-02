@@ -116,11 +116,11 @@ func TestLintCommandMatchesSourceDefinitionPathRules(t *testing.T) {
 		assert.Contains(t, output, "Unclosed configuration block")
 
 		_, err = executeCLI(t, "", "bundle", "create", "--unsigned", path)
-		require.ErrorContains(t, err, "Unclosed configuration block")
+		require.ErrorContains(t, err, "invalid HCL at line 1")
 		require.ErrorContains(t, err, definition)
 
 		_, err = executeCLI(t, "n\n", "bundle", "dev", "deploy", "--prompt", path)
-		require.ErrorContains(t, err, "Unclosed configuration block")
+		require.ErrorContains(t, err, "invalid HCL at line 1")
 		require.ErrorContains(t, err, definition)
 	}
 	t.Run("directory", func(t *testing.T) {
@@ -154,6 +154,18 @@ func TestLintCommandMatchesDeploymentConfigPathRules(t *testing.T) {
 	output, err = executeCLI(t, "n\n", "bundle", "dev", "deploy", "--prompt", workspace, "--config", config)
 	require.NoError(t, err)
 	assert.Contains(t, output, "deployment cancelled")
+}
+
+func TestLintCommandMasksSensitiveValues(t *testing.T) {
+	root := lintSource(t)
+	output, err := lintCLI(t, "bundle", "lint", root, "-a", "private-architecture", "-s", `token=sensitive("private-architecture")`)
+	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
+	assert.NotContains(t, output, "private-architecture")
+	assert.Contains(t, output, "***.yaml")
+
+	output, err = lintCLI(t, "bundle", "lint", root, "-a", "private-architecture")
+	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
+	assert.Contains(t, output, "private-architecture.yaml", "sensitive values must not carry over between commands")
 }
 
 func TestLintCommandRejectsUnsupportedFlagsAndArguments(t *testing.T) {

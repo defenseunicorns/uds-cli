@@ -48,7 +48,7 @@ func (d document) at(pos *hcl.Pos, message string) Diagnostic {
 
 func (d document) diagnostics(err error, fallback string) []Diagnostic {
 	diags, hasDiagnostics := errors.AsType[hcl.Diagnostics](err)
-	if !hasDiagnostics && (errors.Is(err, bundle.ErrParseConfig) || errors.Is(err, bundle.ErrParseDefaults)) {
+	if !hasDiagnostics && (errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseConfig) || errors.Is(err, bundle.ErrParseDefaults)) {
 		// Recover syntax locations from the saved source when the parser
 		// returns a sanitized error without structured diagnostics.
 		_, diags = hclsyntax.ParseConfig(d.text, d.path, hcl.InitialPos)
@@ -86,6 +86,7 @@ func (d document) diagnostics(err error, fallback string) []Diagnostic {
 	var undefined *bundle.UndefinedLocalDependencyError
 	var cycle *bundle.CyclicLocalDependencyError
 	var reference *bundle.InvalidPackageReferenceError
+	var diagnostic *bundle.HCLDiagnosticError
 	switch {
 	case errors.As(err, &duplicate):
 		return []Diagnostic{d.at(&duplicate.Duplicate.Start, fmt.Sprintf("duplicate local %q", duplicate.Name))}
@@ -95,6 +96,12 @@ func (d document) diagnostics(err error, fallback string) []Diagnostic {
 		return []Diagnostic{d.at(nil, cycle.Error())}
 	case errors.As(err, &reference):
 		return []Diagnostic{d.at(&reference.Range.Start, "invalid depends_on reference: "+reference.Reason)}
+	case errors.As(err, &diagnostic):
+		message := diagnostic.Message()
+		if errors.Is(err, bundle.ErrInvalidPackageDependencies) {
+			message = "depends_on must be a list of package references: " + message
+		}
+		return []Diagnostic{{Path: d.path, Line: diagnostic.Line, Column: diagnostic.Column, Message: message}}
 	case errors.Is(err, bundle.ErrEvaluateVariables):
 		fallback = "cannot evaluate variables"
 	case errors.Is(err, bundle.ErrInvalidVariables), errors.Is(err, bundle.ErrConvertVariables):

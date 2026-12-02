@@ -383,6 +383,74 @@ func TestLintDoesNotLeakEvaluatedValues(t *testing.T) {
 	assert.NotContains(t, err.Error(), secret)
 }
 
+func TestLintRedactsSensitiveInputs(t *testing.T) {
+	for _, tt := range []struct {
+		name, values, defaults, config, architecture, hidden string
+		set                                                  []string
+	}{
+		{
+			name:   "bundle expression",
+			values: `sensitive("bundle-secret.yaml")`,
+			hidden: "bundle-secret.yaml",
+		},
+		{
+			name:     "defaults mark survives set override",
+			values:   `"override-secret.yaml"`,
+			defaults: `variables = { path = sensitive("default-secret.yaml") }`,
+			set:      []string{"path=override-secret.yaml"},
+			hidden:   "override-secret.yaml",
+		},
+		{
+			name:   "config mark survives set override",
+			values: `"override-secret.yaml"`,
+			config: `variables = { path = sensitive("config-secret.yaml") }`,
+			set:    []string{"path=override-secret.yaml"},
+			hidden: "override-secret.yaml",
+		},
+		{
+			name:   "sensitive set value",
+			values: `"set-secret.yaml"`,
+			set:    []string{`path=sensitive("set-secret.yaml")`},
+			hidden: "set-secret.yaml",
+		},
+		{
+			name:         "architecture mark survives flag override",
+			values:       `"${sys.arch}.yaml"`,
+			config:       `options { architecture = sensitive("private-architecture") }`,
+			architecture: "override-architecture",
+			hidden:       "override-architecture",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := fixture(t, "values_files = ["+tt.values+"]")
+			if tt.defaults != "" {
+				put(t, root, "defaults.uds.hcl", tt.defaults)
+			}
+			opts := Options{Variables: tt.set, Architecture: tt.architecture}
+			if tt.config != "" {
+				opts.ConfigPath = put(t, root, "selected.hcl", tt.config)
+			}
+			diagnostics, err := Lint(t.Context(), root, opts)
+			require.NoError(t, err)
+			require.Len(t, diagnostics, 1)
+			assert.NotContains(t, fmt.Sprint(diagnostics), tt.hidden)
+			assert.Contains(t, diagnostics[0].Message, "***")
+			assert.Positive(t, diagnostics[0].Line)
+		})
+	}
+}
+
+func TestLintRedactsInvocationErrors(t *testing.T) {
+	root := fixture(t, "")
+	_, err := Lint(t.Context(), root, Options{
+		Variables:  []string{`token=sensitive("private-config-name")`},
+		ConfigPath: filepath.Join(root, "private-config-name.hcl"),
+	})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.NotContains(t, err.Error(), "private-config-name")
+	assert.Contains(t, err.Error(), "***")
+}
+
 func TestDiagnosticUnicodePositions(t *testing.T) {
 	text := "first\r\n\"é😀é\" + invalid"
 	doc := document{path: "bundle.uds.hcl", text: []byte(text)}

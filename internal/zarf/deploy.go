@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,10 +19,12 @@ import (
 	"github.com/defenseunicorns/uds-cli/internal/logger"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
+	"github.com/zarf-dev/zarf/src/api/v1beta1"
 	"github.com/zarf-dev/zarf/src/config"
 	"github.com/zarf-dev/zarf/src/pkg/feature"
 	"github.com/zarf-dev/zarf/src/pkg/packager"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
+	"github.com/zarf-dev/zarf/src/pkg/pki"
 	"github.com/zarf-dev/zarf/src/pkg/state"
 	"github.com/zarf-dev/zarf/src/pkg/value"
 )
@@ -273,7 +276,12 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 	log := logger.Bind(d.streams, opts.Config.Options.LogLevel)
 	log.Debug("preparing package deployment", "name", pkg.Name, "source", pkg.Source)
 
-	ctx = newZarfLoggerContext(ctx, log)
+	// Zarf cannot mask Package Values; redact Helm's global logs and discard Zarf's context logs.
+	// Remove these workarounds once the upstream fix covers both paths and the canary tests pass without them.
+	// https://github.com/zarf-dev/zarf/issues/5658
+	redactor := newBackendLogRedactor(ctx, opts.Config)
+	backendLog := logger.Bind(iostreams.New(nil, nil, io.Discard), opts.Config.Options.LogLevel)
+	ctx = newZarfLoggerContext(ctx, backendLog)
 
 	loader := d.Loader
 	if loader == nil {
@@ -340,6 +348,12 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 		return fmt.Errorf("package %q: %w", pkg.Name, err)
 	}
 
+	// Bundle variables render values files for every package. Only v1alpha1
+	// packages also accept Zarf's legacy variable substitution overrides.
+	if pkgLayout.Definition().GetAPIVersion() == v1beta1.APIVersion {
+		setVars = nil
+	}
+
 	deployOpts := packager.DeployOptions{
 		SkipArchitectureCheck: opts.Config.Options.SkipArchitectureCheck,
 		Timeout:               opts.ZarfTimeout,
@@ -350,7 +364,7 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 		NamespaceOverride:     pkg.Namespace, // empty string is fine - Zarf ignores it
 	}
 	if pkgLayout.Definition().IsInitConfig() {
-		deployOpts.AgentMutationPolicy = state.MutationPolicyAll
+		applyZarfInitOptions(&deployOpts, opts.Config.Options.ZarfInit)
 	}
 
 	log.Info("deploying zarf package to cluster", "name", pkg.Name)
@@ -376,8 +390,11 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 			})
 		}
 	}
-	if err := deploy(ctx, pkgLayout, &deployOpts, opts.IsPartial); err != nil {
-		return fmt.Errorf("package %q: %w: %w", pkg.Name, ErrDeployPackage, err)
+	err = redactor.Run(func() error {
+		return deploy(ctx, pkgLayout, &deployOpts, opts.IsPartial)
+	})
+	if err != nil {
+		return fmt.Errorf("package %q: %w", pkg.Name, redactError(err, ErrDeployPackage))
 	}
 
 	if err := hooks.PostDeploy(ctx, pkg); err != nil {
@@ -386,6 +403,47 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 
 	log.Info("package deployed", "name", pkg.Name)
 	return nil
+}
+
+func applyZarfInitOptions(deployOpts *packager.DeployOptions, opts *bundleinternal.ZarfInitOptions) {
+	if opts == nil {
+		return
+	}
+
+	registryMode := state.RegistryMode(opts.RegistryMode)
+	if registryMode == state.RegistryModeExternal {
+		// Zarf infers external mode from the address on first init. On re-init,
+		// passing external explicitly would change the mode without changing the address.
+		// The update creds tool is required to update the address.
+		registryMode = ""
+	}
+	deployOpts.RegistryInfo = state.RegistryInfo{
+		Address:      opts.RegistryURL,
+		RegistryMode: registryMode,
+		Port:         opts.RegistryPort,
+		Secret:       opts.RegistrySecret,
+		PushUsername: opts.RegistryPushUsername,
+		PushPassword: opts.RegistryPushPassword,
+		PullUsername: opts.RegistryPullUsername,
+		PullPassword: opts.RegistryPullPassword,
+	}
+	deployOpts.GitServer = state.GitServerInfo{
+		Address:      opts.GitURL,
+		PushUsername: opts.GitPushUsername,
+		PushPassword: opts.GitPushPassword,
+		PullUsername: opts.GitPullUsername,
+		PullPassword: opts.GitPullPassword,
+	}
+	deployOpts.InjectorImage = opts.InjectorImage
+	deployOpts.InjectorPort = opts.InjectorPort
+	deployOpts.AgentMutationPolicy = state.MutationPolicy(opts.AgentMutationPolicy)
+	if opts.AgentTLSCA != "" {
+		deployOpts.AgentTLS = &pki.GeneratedPKI{
+			CA:   []byte(opts.AgentTLSCA),
+			Cert: []byte(opts.AgentTLSCert),
+			Key:  []byte(opts.AgentTLSKey),
+		}
+	}
 }
 
 func isRetryableStagingError(err error) bool {
@@ -421,7 +479,7 @@ func (d *ZarfDeployer) prepareValuesAndVariables(ctx context.Context, streams io
 		// 3. Parse YAML files with Zarf's value package
 		zarfValues, err = value.ParseFiles(ctx, filesToParse, value.ParseFilesOptions{})
 		if err != nil {
-			return nil, nil, fmt.Errorf("package %q: %w: %w", pkg.Name, ErrParseValues, err)
+			return nil, nil, fmt.Errorf("package %q: %w", pkg.Name, redactError(err, ErrParseValues))
 		}
 		loadedFileCount = len(filesToParse)
 	}
@@ -478,12 +536,12 @@ func templateValuesFiles(_ context.Context, files []string, vars bundleinternal.
 
 		tmpl, err := bundleinternal.ParseValuesTemplate(filepath.Base(f), string(src))
 		if err != nil {
-			return result, fmt.Errorf("%w %q: %w", ErrParseValuesTemplate, f, err)
+			return result, fmt.Errorf("%w %q", ErrParseValuesTemplate, filepath.Base(f))
 		}
 
 		var buf bytes.Buffer
 		if err := tmpl.Execute(&buf, data); err != nil {
-			return result, fmt.Errorf("%w %q: %w", ErrRenderValues, f, err)
+			return result, fmt.Errorf("%w %q", redactError(err, ErrRenderValues), filepath.Base(f))
 		}
 
 		tmp, err := os.CreateTemp(tmpDir, "uds-values-*.yaml")

@@ -5,17 +5,20 @@ package bundle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"text/template"
 
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -39,7 +42,9 @@ type UDSBundleConfig struct {
 	Options               *ConfigOptions         `hcl:"options,block"`
 	SignatureVerification *SignatureVerification `hcl:"signature_verification,block"`
 	Variables             Variables              // populated after decode from Remain
-	Remain                hcl.Body               `hcl:",remain"` // captures variables and any other unstructured top-level attributes
+	SensitiveOptions      map[string]bool
+	SensitiveVariables    map[string]bool
+	Remain                hcl.Body `hcl:",remain"` // captures variables and any other unstructured top-level attributes
 }
 
 // SignatureVerification holds consumer-owned bundle signature trust material.
@@ -60,22 +65,45 @@ type KeylessVerification struct {
 // ConfigOptions holds bundle-component CLI options from the options block.
 // All fields are optional; unset values use the operation defaults.
 type ConfigOptions struct {
-	LogLevel              string `hcl:"log_level,optional"`
-	Architecture          string `hcl:"architecture,optional"`
-	PlainHTTP             bool   `hcl:"plain_http,optional"`
-	SkipTLSVerify         bool   `hcl:"skip_tls_verify,optional"`
-	CacheDir              string `hcl:"uds_cache,optional"`
-	TmpDir                string `hcl:"tmp_dir,optional"`
-	Concurrency           int    `hcl:"concurrency,optional"`
-	SkipArchitectureCheck bool   `hcl:"skip_architecture_check,optional"`
+	LogLevel              string           `hcl:"log_level,optional"`
+	Architecture          string           `hcl:"architecture,optional"`
+	PlainHTTP             bool             `hcl:"plain_http,optional"`
+	SkipTLSVerify         bool             `hcl:"skip_tls_verify,optional"`
+	CacheDir              string           `hcl:"uds_cache,optional"`
+	TmpDir                string           `hcl:"tmp_dir,optional"`
+	Concurrency           int              `hcl:"concurrency,optional"`
+	SkipArchitectureCheck bool             `hcl:"skip_architecture_check,optional"`
+	ZarfInit              *ZarfInitOptions `hcl:"zarf_init,block"`
+}
+
+// ZarfInitOptions holds Zarf initialization settings supplied during deployment.
+type ZarfInitOptions struct {
+	RegistryURL          string `hcl:"registry_url,optional"`
+	RegistryMode         string `hcl:"registry_mode,optional"`
+	RegistryPort         int    `hcl:"registry_port,optional"`
+	RegistrySecret       string `hcl:"registry_secret,optional"`
+	RegistryPushUsername string `hcl:"registry_push_username,optional"`
+	RegistryPushPassword string `hcl:"registry_push_password,optional"`
+	RegistryPullUsername string `hcl:"registry_pull_username,optional"`
+	RegistryPullPassword string `hcl:"registry_pull_password,optional"`
+	GitURL               string `hcl:"git_url,optional"`
+	GitPushUsername      string `hcl:"git_push_username,optional"`
+	GitPushPassword      string `hcl:"git_push_password,optional"`
+	GitPullUsername      string `hcl:"git_pull_username,optional"`
+	GitPullPassword      string `hcl:"git_pull_password,optional"`
+	InjectorImage        string `hcl:"injector_image,optional"`
+	InjectorPort         int    `hcl:"injector_port,optional"`
+	AgentMutationPolicy  string `hcl:"agent_mutation_policy,optional"`
+	AgentTLSCA           string `hcl:"agent_tls_ca,optional"`
+	AgentTLSCert         string `hcl:"agent_tls_cert,optional"`
+	AgentTLSKey          string `hcl:"agent_tls_key,optional"`
 }
 
 // ParseBundleConfig reads and parses a config.uds.hcl file.
 // It uses gohcl.DecodeBody to decode the options block via HCL struct tags on
 // UDSBundleConfig, and hcl:",remain" to capture the free-form variables attribute
 // which is then manually extracted and converted from cty.Value to Variables.
-// The context parameter is currently unused as none of the HCL parsing methods supports cancellation.
-func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSBundleConfig, error) {
+func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UDSBundleConfig, error) {
 	if filePath == "" {
 		return nil, EmptyParameterError{Name: "filePath"}
 	}
@@ -83,7 +111,7 @@ func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSB
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
 	}
-	cfg, err := ParseBundleConfigFileContent(filePath, src)
+	cfg, err := ParseBundleConfigFileContent(ctx, filePath, src)
 	if err != nil {
 		return nil, err
 	}
@@ -93,36 +121,61 @@ func (p *HCLParser) ParseBundleConfig(_ context.Context, filePath string) (*UDSB
 // ParseBundleConfigFileContent evaluates a saved config snapshot using its
 // path to resolve relative file() calls. If only variables fail, it returns
 // the decoded config alongside the error.
-func ParseBundleConfigFileContent(filePath string, src []byte) (*UDSBundleConfig, error) {
+func ParseBundleConfigFileContent(ctx context.Context, filePath string, src []byte) (*UDSBundleConfig, error) {
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
 	if hclDiagnostics.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, hclDiagnostics)
+		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
 	}
-	evalContext := configEvalContext(filePath)
-
-	// Decode structured fields (options block) via gohcl; free-form content lands in Remain
+	scope := redact.FromContext(ctx)
+	evalContext := &hcl.EvalContext{Functions: hclFunctions(filepath.Dir(filePath), scope)}
 	cfg := &UDSBundleConfig{}
-	diags := gohcl.DecodeBody(hclFile.Body, evalContext, cfg)
+	diags := decodeStructured(hclFile, evalContext, cfg, scope, func(block, name string) {
+		if block == "options" {
+			if cfg.SensitiveOptions == nil {
+				cfg.SensitiveOptions = make(map[string]bool)
+			}
+			cfg.SensitiveOptions[name] = true
+		}
+	})
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w from %q: %w", ErrDecodeConfig, filePath, diags)
+		return nil, fmt.Errorf("%w from %q: %w", ErrDecodeConfig, filePath, NewHCLDiagnosticError(diags))
 	}
 
 	// Extract the free-form variables attribute from Remain
 	if cfg.Remain != nil {
-		vars, err := extractVariablesFromRemain(cfg.Remain, evalContext, filePath)
+		vars, sensitive, err := extractVariablesFromRemain(cfg.Remain, evalContext, filePath, scope)
 		if err != nil {
 			return cfg, err
 		}
 		cfg.Variables = vars
+		cfg.SensitiveVariables = sensitive
 	}
 
 	return cfg, nil
 }
 
+// SensitiveValues returns the resolved text of marked options using their HCL field names.
+func (o ConfigOptions) SensitiveValues(names map[string]bool) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	var result []string
+	fields := reflect.ValueOf(o)
+	for i := 0; i < fields.NumField(); i++ {
+		name, _, _ := strings.Cut(fields.Type().Field(i).Tag.Get("hcl"), ",")
+		if names[name] {
+			if text := fmt.Sprint(fields.Field(i).Interface()); text != "" {
+				result = append(result, text)
+			}
+		}
+	}
+	return result
+}
+
 // extractVariablesFromRemain extracts the optional "variables" attribute from the
 // remaining HCL body. Variables are free-form (arbitrary nesting of scalars and objects),
 // so they can't be decoded via struct tags and must be manually converted from cty.Value.
-func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, source string) (Variables, error) {
+func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
 	schema := &hcl.BodySchema{
 		Attributes: []hcl.AttributeSchema{
 			{Name: "variables", Required: false},
@@ -131,30 +184,58 @@ func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, sou
 
 	content, _, diags := body.PartialContent(schema)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w from %q: %w", ErrReadVariables, source, diags)
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrReadVariables, source, NewHCLDiagnosticError(diags))
 	}
 
 	attr, ok := content.Attributes["variables"]
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	val, diags := attr.Expr.Value(evalContext)
+	return evaluateVariables(attr.Expr, evalContext, source, scope)
+}
+
+func evaluateVariables(expr hcl.Expression, evalContext *hcl.EvalContext, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
+	val, diags := expr.Value(evalContext)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w from %q: %w", ErrEvaluateVariables, source, diags)
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrEvaluateVariables, source, NewHCLDiagnosticError(diags))
 	}
+	return decodeVariables(val, source, scope)
+}
+
+func decodeVariables(val cty.Value, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
+	sensitive := markedTopLevelVariables(val)
+	val, _ = val.UnmarkDeep()
 
 	goVal, err := ctyValueToGo(val)
 	if err != nil {
-		return nil, fmt.Errorf("%w from %q: %w", ErrConvertVariables, source, err)
+		return nil, nil, fmt.Errorf("%w from %q", ErrConvertVariables, source)
 	}
 
 	m, ok := goVal.(Variables)
 	if !ok {
-		return nil, fmt.Errorf("variables must be an object, got %T: %w", goVal, ErrInvalidVariables)
+		return nil, nil, fmt.Errorf("variables must be an object, got %T: %w", goVal, ErrInvalidVariables)
 	}
 
-	return m, nil
+	scope.Add(m.SensitiveValues(sensitive)...)
+	return m, sensitive, nil
+}
+
+func markedTopLevelVariables(val cty.Value) map[string]bool {
+	if !val.IsKnown() || val.IsNull() || !val.Type().IsObjectType() {
+		return nil
+	}
+	sensitive := make(map[string]bool)
+	for name := range val.Type().AttributeTypes() {
+		_, marks := val.GetAttr(name).UnmarkDeep()
+		if _, ok := marks[sensitiveMark]; ok {
+			sensitive[name] = true
+		}
+	}
+	if len(sensitive) == 0 {
+		return nil
+	}
+	return sensitive
 }
 
 // ctyValueToGo recursively converts a cty.Value to a Go value.
@@ -230,142 +311,125 @@ func ParseValuesTemplate(name, source string) (*template.Template, error) {
 
 // ParseSetVariables parses key=value CLI entries into deploy-time variables.
 // Booleans, numbers, lists, objects, and explicitly quoted strings use HCL
-// syntax; all other values are treated as unquoted strings.
-func ParseSetVariables(entries []string) (Variables, error) {
+// syntax, as do expressions containing sensitive(). Other values are unquoted strings.
+func ParseSetVariables(ctx context.Context, entries []string) (Variables, map[string]bool, error) {
 	variables := make(Variables, len(entries))
+	var sensitive map[string]bool
+	evalContext := &hcl.EvalContext{Functions: hclFunctions("", redact.FromContext(ctx))}
 	for _, entry := range entries {
 		key, rawValue, found := strings.Cut(entry, "=")
 		key = strings.TrimSpace(key)
 		rawValue = strings.TrimSpace(rawValue)
 		if !found || key == "" || rawValue == "" {
-			return nil, fmt.Errorf("invalid --set value %q; expected key=value", entry)
+			return nil, nil, errors.New("invalid --set value; expected key=value")
 		}
 
-		value, err := parseSetValue(rawValue)
+		value, marked, err := parseSetValue(rawValue, evalContext)
 		if err != nil {
-			return nil, fmt.Errorf("parsing --set variable %q: %w", key, err)
+			return nil, nil, fmt.Errorf("parsing --set variable %q: %w", key, err)
 		}
 		variables[key] = value
+		if marked {
+			if sensitive == nil {
+				sensitive = make(map[string]bool)
+			}
+			sensitive[key] = true
+		}
 	}
-	return variables, nil
+	return variables, sensitive, nil
 }
 
-func parseSetValue(raw string) (any, error) {
+func parseSetValue(raw string, evalContext *hcl.EvalContext) (any, bool, error) {
 	requiresHCL := raw == "true" || raw == "false" || raw == "null" ||
 		strings.HasPrefix(raw, `"`) || strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, "{")
 
+	requiresHCL = requiresHCL || hasSensitiveCallTokens([]byte(raw))
 	expr, diags := hclsyntax.ParseExpression([]byte(raw), "--set", hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
 		if !requiresHCL {
-			return raw, nil
+			return raw, false, nil
 		}
-		return nil, fmt.Errorf("parsing HCL value: %w", diags)
+		return nil, false, fmt.Errorf("parsing HCL --set value: %w: %w", ErrInvalidVariables, NewHCLDiagnosticError(diags))
 	}
-	value, diags := expr.Value(&hcl.EvalContext{})
+	value, diags := expr.Value(evalContext)
 	if diags.HasErrors() {
 		if !requiresHCL {
-			return raw, nil
+			return raw, false, nil
 		}
-		return nil, fmt.Errorf("evaluating HCL value: %w", diags)
+		return nil, false, fmt.Errorf("evaluating HCL --set value: %w: %w", ErrInvalidVariables, NewHCLDiagnosticError(diags))
 	}
 	if !requiresHCL && value.Type() != cty.Number {
-		return raw, nil
+		return raw, false, nil
 	}
 
+	value, marks := value.UnmarkDeep()
 	converted, err := ctyValueToGo(value)
 	if err != nil {
-		return nil, fmt.Errorf("converting HCL value: %w", err)
+		return nil, false, fmt.Errorf("converting --set value: %w", ErrInvalidVariables)
 	}
-	return converted, nil
+	return converted, marks.Has(sensitiveMark), nil
 }
 
 // ParseDefaults reads a defaults file from disk and validates it.
 // A valid defaults file contains at most one top-level attribute named "variables"
-// and no blocks. Returns the parsed Variables, or nil if the file has no variables.
-// The context parameter is currently unused as none of the HCL parsing methods supports cancellation.
-func ParseDefaults(_ context.Context, path string) (Variables, error) {
+// and no blocks. It returns the variables and their top-level sensitivity marks.
+func ParseDefaults(ctx context.Context, path string) (Variables, map[string]bool, error) {
 	if path == "" {
-		return nil, EmptyParameterError{Name: "path"}
+		return nil, nil, EmptyParameterError{Name: "path"}
 	}
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
+		return nil, nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
-	return parseDefaultsContent(src, path)
+	return parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
 }
 
-// ParseDefaultsBytes parses defaults HCL without enabling file-backed expressions.
-func ParseDefaultsBytes(_ context.Context, src []byte) (Variables, error) {
+// ParseDefaultsBytes returns defaults variables and their top-level sensitivity without enabling file-backed expressions.
+func ParseDefaultsBytes(ctx context.Context, src []byte) (Variables, map[string]bool, error) {
 	if len(src) == 0 {
-		return nil, EmptyParameterError{Name: "src"}
+		return nil, nil, EmptyParameterError{Name: "src"}
 	}
-	return parseDefaultsContentWithoutFile(src, BundleDefaultsFileName)
+	return parseDefaultsContent(src, BundleDefaultsFileName, "", redact.FromContext(ctx))
 }
 
 // ParseDefaultsFileContent evaluates a saved defaults snapshot using its path
 // to resolve relative file() calls.
-func ParseDefaultsFileContent(path string, src []byte) (Variables, error) {
-	return parseDefaultsContent(src, path)
+func ParseDefaultsFileContent(ctx context.Context, path string, src []byte) (Variables, map[string]bool, error) {
+	return parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
 }
 
 // parseDefaultsContent decodes variables from defaults HCL content.
-func parseDefaultsContent(src []byte, path string) (Variables, error) {
-	return parseDefaultsContentWithFile(src, path, true)
-}
-
-func parseDefaultsContentWithoutFile(src []byte, path string) (Variables, error) {
-	return parseDefaultsContentWithFile(src, path, false)
-}
-
-func parseDefaultsContentWithFile(src []byte, path string, allowFile bool) (Variables, error) {
+func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope) (Variables, map[string]bool, error) {
 	hclFile, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrParseDefaults, path, diags)
+		return nil, nil, fmt.Errorf("%w %q: %w", ErrParseDefaults, path, NewHCLDiagnosticError(diags))
 	}
-	if !allowFile {
+	if baseDir == "" {
 		if err := rejectFileFunctionWithoutSourcePath(hclFile, "defaults.uds.hcl"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	// JustAttributes rejects any blocks (e.g. options {}).
 	attrs, diags := hclFile.Body.JustAttributes()
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, diags)
+		return nil, nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, NewHCLDiagnosticError(diags))
 	}
 
 	// Only "variables" is allowed at the top level.
 	for name := range attrs {
 		if name != "variables" {
-			return nil, fmt.Errorf("defaults file contains unexpected attribute %q; only \"variables\" is allowed: %w", name, ErrInvalidDefaults)
+			return nil, nil, fmt.Errorf("defaults file contains unexpected attribute %q; only \"variables\" is allowed: %w", name, ErrInvalidDefaults)
 		}
 	}
 
 	attr, ok := attrs["variables"]
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	var evalContext *hcl.EvalContext
-	if allowFile {
-		evalContext = configEvalContext(path)
-	}
-	val, diags := attr.Expr.Value(evalContext)
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w in %q: %w", ErrEvaluateVariables, path, diags)
-	}
-
-	goVal, err := ctyValueToGo(val)
-	if err != nil {
-		return nil, fmt.Errorf("%w from %q: %w", ErrConvertVariables, path, err)
-	}
-
-	m, ok := goVal.(Variables)
-	if !ok {
-		return nil, fmt.Errorf("variables must be an object, got %T: %w", goVal, ErrInvalidVariables)
-	}
-
-	return m, nil
+	evalContext := &hcl.EvalContext{Functions: hclFunctions(baseDir, scope)}
+	return evaluateVariables(attr.Expr, evalContext, path, scope)
 }
 
 // MergeVariables deep-merges variables from overrides into base, returning a new Variables map.
@@ -382,6 +446,21 @@ func MergeVariables(base, overrides Variables) Variables {
 	}
 	deepMerge(result, overrides)
 	return result
+}
+
+// MergeSensitiveVariables unions top-level sensitivity marks; true marks remain sticky through overrides.
+func MergeSensitiveVariables(base, overrides map[string]bool) map[string]bool {
+	if len(base)+len(overrides) == 0 {
+		return nil
+	}
+	merged := make(map[string]bool, len(base)+len(overrides))
+	for name, sensitive := range base {
+		merged[name] = sensitive
+	}
+	for name, sensitive := range overrides {
+		merged[name] = merged[name] || sensitive
+	}
+	return merged
 }
 
 // deepCopyVariables returns a deep copy of v. nil maps copy to nil.

@@ -75,7 +75,7 @@ func (s *remoteSource) newZociRemoteForRef(ctx context.Context, ref string) (*zo
 	}
 	// Zarf appends images/ and owns the cached package bytes. An empty path
 	// disables caching at this layer rather than selecting Zarf's default cache.
-	return zoci.NewRemoteWithOptions(ctx, ref, platform, zoci.RemoteClientOptions{
+	return zoci.NewRemote(ctx, ref, platform, zoci.RemoteClientOptions{
 		CachePath: cachePath,
 		RemoteOptions: zarfTypes.RemoteOptions{
 			PlainHTTP:             plainHTTP,
@@ -137,6 +137,8 @@ func (s *remoteSource) PullFiltered(ctx context.Context, tmpDir string, loadOpti
 }
 
 func (s *remoteSource) pullFilteredWithSelection(ctx context.Context, tmpDir string, loadOptions layout.PackageLayoutOptions) (*layout.PackageLayout, []ocispec.Descriptor, string, error) {
+	// Zarf captures the logger when constructing the remote and uses it for pull progress.
+	ctx = newZarfLoggerContext(ctx, s.streams)
 	resolved, err := s.resolveFilteredLayers(ctx, loadOptions.Filter)
 	if err != nil {
 		return nil, nil, "", err

@@ -8,7 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,12 +24,16 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/convert"
-	"github.com/zarf-dev/zarf/src/api/v1alpha1"
+	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Exercise component filtering for supported v1alpha1 packages.
+	zarflogger "github.com/zarf-dev/zarf/src/pkg/logger"
 	"github.com/zarf-dev/zarf/src/pkg/packager"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
+	"github.com/zarf-dev/zarf/src/pkg/pki"
 	"github.com/zarf-dev/zarf/src/pkg/state"
+	helmutil "helm.sh/helm/v4/pkg/chart/common/util"
 )
 
 type stagingRetryLoader struct {
@@ -214,7 +221,7 @@ func TestTemplateValuesFiles(t *testing.T) {
 		name         string
 		fileContents []string // one entry per file
 		vars         bundleinternal.Variables
-		wantErr      string
+		wantErr      error
 		wantOutputs  []string // expected rendered content per file
 		wantSameRef  bool     // true when nil vars → paths must equal input paths
 	}{
@@ -271,31 +278,31 @@ func TestTemplateValuesFiles(t *testing.T) {
 			name:         "second file has missing variable",
 			fileContents: []string{"a: {{ .vars.x }}", "b: {{ .vars.missing }}"},
 			vars:         bundleinternal.Variables{"x": "ok"},
-			wantErr:      "map has no entry for key",
+			wantErr:      ErrRenderValues,
 		},
 		{
 			name:         "missing variable key",
 			fileContents: []string{"host: {{ .vars.undefined }}"},
 			vars:         bundleinternal.Variables{},
-			wantErr:      "map has no entry for key",
+			wantErr:      ErrRenderValues,
 		},
 		{
 			name:         "missing nested key",
 			fileContents: []string{"x: {{ .vars.a.missing }}"},
 			vars:         bundleinternal.Variables{"a": bundleinternal.Variables{"present": "yes"}},
-			wantErr:      "map has no entry for key",
+			wantErr:      ErrRenderValues,
 		},
 		{
 			name:         "invalid template syntax",
 			fileContents: []string{"x: {{ .vars. }}"},
 			vars:         bundleinternal.Variables{"k": "v"},
-			wantErr:      "", // any parse error
+			wantErr:      ErrParseValuesTemplate,
 		},
 		{
 			name:         "empty vars map with marker",
 			fileContents: []string{"x: {{ .vars.k }}"},
 			vars:         bundleinternal.Variables{},
-			wantErr:      "map has no entry for key",
+			wantErr:      ErrRenderValues,
 		},
 		{
 			name: "range over list of objects",
@@ -338,19 +345,19 @@ func TestTemplateValuesFiles(t *testing.T) {
 			name:         "env helper is undefined",
 			fileContents: []string{"x: {{ env \"PATH\" }}"},
 			vars:         bundleinternal.Variables{"k": "v"},
-			wantErr:      "function \"env\" not defined",
+			wantErr:      ErrParseValuesTemplate,
 		},
 		{
 			name:         "default helper is undefined",
 			fileContents: []string{"x: {{ default \"fallback\" .vars.present }}"},
 			vars:         bundleinternal.Variables{"present": "yes"},
-			wantErr:      "function \"default\" not defined",
+			wantErr:      ErrParseValuesTemplate,
 		},
 		{
 			name:         "toYaml helper is undefined",
 			fileContents: []string{"x: {{ toYaml .vars.x }}"},
 			vars:         bundleinternal.Variables{"x": "y"},
-			wantErr:      "function \"toYaml\" not defined",
+			wantErr:      ErrParseValuesTemplate,
 		},
 	}
 
@@ -363,8 +370,9 @@ func TestTemplateValuesFiles(t *testing.T) {
 
 			outPaths, err := templateValuesFiles(t.Context(), inputPaths, tt.vars, t.TempDir())
 
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Contains(t, err.Error(), filepath.Base(inputPaths[len(inputPaths)-1]))
 				return
 			}
 			if !tt.wantSameRef && tt.wantOutputs == nil {
@@ -540,7 +548,7 @@ func TestBuildComponentFilter(t *testing.T) {
 	requiredFalse := false
 
 	// Helper to extract component names from filter result
-	componentNames := func(components []v1alpha1.ZarfComponent) []string {
+	componentNames := func(components []api.Component) []string {
 		names := make([]string, len(components))
 		for i, c := range components {
 			names[i] = c.Name
@@ -611,6 +619,24 @@ func TestBuildComponentFilter(t *testing.T) {
 			wantNames: []string{"required-comp", "opt-a"},
 		},
 		{
+			name:               "later wildcard includes previously excluded optional component",
+			optionalComponents: []string{"-opt-a", "*"},
+			zarfComponents: []v1alpha1.ZarfComponent{
+				{Name: "required-comp", Required: &requiredTrue},
+				{Name: "opt-a"},
+			},
+			wantNames: []string{"required-comp", "opt-a"},
+		},
+		{
+			name:               "later exclusion overrides wildcard",
+			optionalComponents: []string{"*", "-opt-a"},
+			zarfComponents: []v1alpha1.ZarfComponent{
+				{Name: "required-comp", Required: &requiredTrue},
+				{Name: "opt-a"},
+			},
+			wantNames: []string{"required-comp"},
+		},
+		{
 			name:               "explicitly-false required treated as optional",
 			optionalComponents: []string{},
 			zarfComponents: []v1alpha1.ZarfComponent{
@@ -639,13 +665,48 @@ func TestBuildComponentFilter(t *testing.T) {
 				Components: tt.zarfComponents,
 			}
 
-			selectedDefinition, err := filters.Apply(convert.PackageFromV1alpha1(pkg), filter)
+			selectedDefinition, err := filters.Apply(convert.PackageFromV1alpha1(pkg), filter) //nolint:staticcheck // Convert the v1alpha1 fixture for canonical filtering.
 			if tt.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantNames, componentNames(convert.PackageToV1alpha1(selectedDefinition).Components))
+			assert.Equal(t, tt.wantNames, componentNames(selectedDefinition.Components))
+		})
+	}
+}
+
+func TestDeployPackageVariablesFollowPackageAPIVersion(t *testing.T) {
+	for _, apiVersion := range []string{"zarf.dev/v1alpha1", "zarf.dev/v1beta1"} {
+		t.Run(apiVersion, func(t *testing.T) {
+			pkgDir := t.TempDir()
+			writeMinimalZarfPackage(t, pkgDir, "app")
+			if apiVersion == "zarf.dev/v1beta1" {
+				definition := "apiVersion: zarf.dev/v1beta1\nkind: ZarfPackageConfig\nmetadata:\n  name: app\n  version: 1.0.0\nbuild:\n  architecture: amd64\n  aggregateChecksum: " + emptySHA256 + "\ncomponents: []\n"
+				require.NoError(t, os.WriteFile(filepath.Join(pkgDir, layout.ZarfYAML), []byte(definition), 0o600))
+			}
+			valuesFile := writeTempYAML(t, "domain: '{{ .vars.domain }}'\n")
+			config := newDeployTestConfig(1)
+			config.Variables = bundleinternal.Variables{"domain": "example.test"}
+			called := false
+			err := NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{
+				Name: "app", Source: pkgDir, ValuesFiles: []string{valuesFile},
+			}, DeployPackageOptions{
+				Config:    config,
+				BundleDir: t.TempDir(),
+				ClusterDeployFn: func(_ context.Context, l *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+					called = true
+					assert.Equal(t, "example.test", opts.Values["domain"])
+					if apiVersion == "zarf.dev/v1beta1" {
+						assert.Empty(t, opts.SetVariables)
+					} else {
+						assert.Equal(t, map[string]string{"DOMAIN": "example.test"}, opts.SetVariables)
+					}
+					return opts.Validate(l.Definition())
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, called)
 		})
 	}
 }
@@ -658,6 +719,7 @@ func TestDeployPackagePassesArchitectureOverrideToZarf(t *testing.T) {
 		called := false
 		config := newDeployTestConfig(1)
 		config.Options.SkipArchitectureCheck = skip
+		config.Options.ZarfInit = &bundleinternal.ZarfInitOptions{AgentMutationPolicy: "labeled"}
 		err := NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: pkgDir}, DeployPackageOptions{
 			Config:    config,
 			BundleDir: t.TempDir(),
@@ -665,6 +727,9 @@ func TestDeployPackagePassesArchitectureOverrideToZarf(t *testing.T) {
 				called = true
 				assert.Equal(t, skip, opts.SkipArchitectureCheck)
 				assert.Empty(t, opts.AgentMutationPolicy)
+				assert.Empty(t, opts.RegistryInfo)
+				assert.Empty(t, opts.GitServer)
+				assert.Nil(t, opts.AgentTLS)
 				return nil
 			},
 		})
@@ -696,7 +761,215 @@ func TestDeployPackagePassesTimeoutAndRetriesToZarf(t *testing.T) {
 	assert.True(t, called)
 }
 
-func TestDeployPackageSetsAgentMutationPolicyForInit(t *testing.T) {
+func TestApplyZarfInitOptions(t *testing.T) {
+	deployOpts := &packager.DeployOptions{}
+	applyZarfInitOptions(deployOpts, &bundleinternal.ZarfInitOptions{
+		RegistryURL:          "registry.example.com",
+		RegistryMode:         "external",
+		RegistryPushUsername: "registry-push",
+		RegistryPushPassword: "registry-push-password",
+		RegistryPullUsername: "registry-pull",
+		RegistryPullPassword: "registry-pull-password",
+		GitURL:               "https://git.example.com",
+		GitPushUsername:      "git-push",
+		GitPushPassword:      "git-push-password",
+		GitPullUsername:      "git-pull",
+		GitPullPassword:      "git-pull-password",
+		AgentMutationPolicy:  "labeled",
+		AgentTLSCA:           "ca",
+		AgentTLSCert:         "cert",
+		AgentTLSKey:          "key",
+	})
+
+	assert.Equal(t, "registry.example.com", deployOpts.RegistryInfo.Address)
+	// Leaving the mode unset preserves the saved mode on re-init, while
+	// Zarf's bootstrap defaults still infer external mode from the address.
+	assert.Empty(t, deployOpts.RegistryInfo.RegistryMode)
+	bootstrapRegistry := deployOpts.RegistryInfo
+	require.NoError(t, bootstrapRegistry.FillInEmptyValues(state.IPFamilyIPv4))
+	assert.Equal(t, state.RegistryModeExternal, bootstrapRegistry.RegistryMode)
+	assert.Equal(t, "registry-push", deployOpts.RegistryInfo.PushUsername)
+	assert.Equal(t, "registry-push-password", deployOpts.RegistryInfo.PushPassword)
+	assert.Equal(t, "registry-pull", deployOpts.RegistryInfo.PullUsername)
+	assert.Equal(t, "registry-pull-password", deployOpts.RegistryInfo.PullPassword)
+	assert.Equal(t, "https://git.example.com", deployOpts.GitServer.Address)
+	assert.Equal(t, "git-push", deployOpts.GitServer.PushUsername)
+	assert.Equal(t, "git-push-password", deployOpts.GitServer.PushPassword)
+	assert.Equal(t, "git-pull", deployOpts.GitServer.PullUsername)
+	assert.Equal(t, "git-pull-password", deployOpts.GitServer.PullPassword)
+	assert.Equal(t, state.MutationPolicyLabeled, deployOpts.AgentMutationPolicy)
+	assert.Equal(t, &pki.GeneratedPKI{CA: []byte("ca"), Cert: []byte("cert"), Key: []byte("key")}, deployOpts.AgentTLS)
+}
+
+func TestApplyZarfInitOptionsInternalRegistry(t *testing.T) {
+	for _, mode := range []state.RegistryMode{state.RegistryModeNodePort, state.RegistryModeProxy} {
+		t.Run(string(mode), func(t *testing.T) {
+			var deployOpts packager.DeployOptions
+			applyZarfInitOptions(&deployOpts, &bundleinternal.ZarfInitOptions{
+				RegistryMode:   string(mode),
+				RegistryPort:   31999,
+				RegistrySecret: "registry-secret",
+				InjectorImage:  "injector:v1",
+				InjectorPort:   31998,
+			})
+			assert.Equal(t, mode, deployOpts.RegistryInfo.RegistryMode)
+			assert.Equal(t, 31999, deployOpts.RegistryInfo.Port)
+			assert.Equal(t, "registry-secret", deployOpts.RegistryInfo.Secret)
+			assert.Equal(t, "injector:v1", deployOpts.InjectorImage)
+			assert.Equal(t, 31998, deployOpts.InjectorPort)
+		})
+	}
+}
+
+func TestDeployPackageSensitiveVariablesSuppressBackendOutput(t *testing.T) {
+	var globalLogs bytes.Buffer
+	previousWriter := log.Writer()
+	log.SetOutput(&globalLogs)
+	t.Cleanup(func() { log.SetOutput(previousWriter) })
+	const canary = "sensitive-canary-value"
+	transformedCanary := strings.ToUpper(canary)
+	pkgDir := t.TempDir()
+	writeMinimalZarfPackage(t, pkgDir, "app")
+	valuesPath := writeTempYAML(t, "password: {{ .vars.password }}")
+	var callerLogs, errOut bytes.Buffer
+	streams := iostreams.New(nil, nil, &errOut).WithLogger(slog.New(slog.NewJSONHandler(&callerLogs, nil)), nil)
+	config := newDeployTestConfig(1)
+	config.Variables = bundleinternal.Variables{"password": canary}
+	config.SensitiveVariables = map[string]bool{"password": true}
+	clusterCalled := false
+	err := NewZarfDeployer(streams, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: pkgDir, ValuesFiles: []string{valuesPath}}, DeployPackageOptions{
+		Config:    config,
+		BundleDir: t.TempDir(),
+		PackageDeployHooks: PackageDeployHooks{PreDeploy: func(_ context.Context, _ *spec.Package, _ *layout.PackageLayout, _ *packager.DeployOptions, opts *DeployPackageOptions) error {
+			// A hook cannot clear the sensitivity decision made before values were rendered.
+			opts.Config.SensitiveVariables = nil
+			return nil
+		}},
+		ClusterDeployFn: func(ctx context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+			clusterCalled = true
+			assert.Equal(t, canary, opts.Values["password"])
+			assert.Equal(t, canary, opts.SetVariables["PASSWORD"])
+			helmutil.CoalesceTables(map[string]any{"password": map[string]any{}}, map[string]any{"password": canary})
+			helmutil.CoalesceTables(map[string]any{"password": canary}, map[string]any{"password": map[string]any{"value": canary}})
+			log.Print("ordinary diagnostic")
+			zarflogger.From(ctx).Error("backend diagnostic", "password", transformedCanary)
+			return fmt.Errorf("backend failure: %s", transformedCanary)
+		},
+	})
+
+	assert.Contains(t, globalLogs.String(), "Ignoring non-table value (***)")
+	assert.Contains(t, globalLogs.String(), "cannot overwrite table with non table")
+	assert.Contains(t, globalLogs.String(), "ordinary diagnostic")
+	assert.NotContains(t, globalLogs.String(), canary)
+	assert.Same(t, &globalLogs, log.Writer())
+	require.ErrorIs(t, err, ErrDeployPackage)
+	assert.True(t, clusterCalled)
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		assert.NotContains(t, cause.Error(), transformedCanary)
+	}
+	assert.NotContains(t, callerLogs.String(), transformedCanary)
+	assert.NotContains(t, callerLogs.String(), "backend diagnostic")
+	assert.NotContains(t, errOut.String(), transformedCanary)
+	assert.Contains(t, callerLogs.String(), "deploying zarf package to cluster")
+}
+
+func TestDeployPackageUnmarkedVariablesSuppressBackendOutput(t *testing.T) {
+	const canary = "unmarked-canary-value"
+	transformedCanary := strings.ToUpper(canary)
+	pkgDir := t.TempDir()
+	writeMinimalZarfPackage(t, pkgDir, "app")
+	valuesPath := writeTempYAML(t, "password: {{ .vars.password }}")
+	var callerLogs bytes.Buffer
+	streams := iostreams.New(nil, nil, io.Discard).WithLogger(slog.New(slog.NewJSONHandler(&callerLogs, nil)), nil)
+	config := newDeployTestConfig(1)
+	config.Variables = bundleinternal.Variables{"password": canary}
+	err := NewZarfDeployer(streams, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: pkgDir, ValuesFiles: []string{valuesPath}}, DeployPackageOptions{
+		Config:    config,
+		BundleDir: t.TempDir(),
+		ClusterDeployFn: func(ctx context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+			assert.Equal(t, canary, opts.Values["password"])
+			assert.Equal(t, canary, opts.SetVariables["PASSWORD"])
+			zarflogger.From(ctx).Error("backend diagnostic", "password", transformedCanary)
+			return fmt.Errorf("backend failure: %s", transformedCanary)
+		},
+	})
+
+	require.ErrorIs(t, err, ErrDeployPackage)
+	assert.NotContains(t, err.Error(), transformedCanary)
+	assert.NotContains(t, callerLogs.String(), transformedCanary)
+	assert.NotContains(t, callerLogs.String(), "backend diagnostic")
+}
+
+func TestPrepareValuesAndVariablesSanitizesFileErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		contents  string
+		canary    string
+		variables bundleinternal.Variables
+		wantError error
+	}{
+		{name: "template parse", contents: "password: {{ valuesFileCanary }}", canary: "valuesFileCanary", wantError: ErrParseValuesTemplate},
+		{
+			name:      "template execute",
+			contents:  "password: {{ call .vars.password }}",
+			canary:    "execution-canary",
+			variables: bundleinternal.Variables{"password": func() (string, error) { return "", errors.New("execution-canary") }},
+			wantError: ErrRenderValues,
+		},
+		{name: "YAML parse", contents: "password: {{ .vars.password }}\n  invalid: [", canary: "yaml-file-canary", wantError: ErrParseValues},
+	}
+	for _, tt := range tests {
+		for _, sensitive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/sensitive=%t", tt.name, sensitive), func(t *testing.T) {
+				tmpDir := t.TempDir()
+				valuesPath := writeTempYAML(t, tt.contents)
+				pkg := &spec.Package{Name: "app", ValuesFiles: []string{valuesPath}}
+				variables := tt.variables
+				if variables == nil {
+					variables = bundleinternal.Variables{"password": tt.canary}
+				}
+				opts := DeployPackageOptions{Config: &UDSBundleConfig{
+					Options:   &bundleinternal.ConfigOptions{TmpDir: tmpDir},
+					Variables: variables,
+				}}
+				if sensitive {
+					opts.Config.SensitiveVariables = map[string]bool{"password": true}
+				}
+
+				_, _, err := NewZarfDeployer(iostreams.IOStreams{}, nil).prepareValuesAndVariables(t.Context(), iostreams.IOStreams{}, pkg, opts)
+				require.ErrorIs(t, err, tt.wantError)
+				assert.Contains(t, err.Error(), `package "app"`)
+				if !errors.Is(tt.wantError, ErrParseValues) {
+					assert.Contains(t, err.Error(), filepath.Base(valuesPath))
+				}
+				assertRedactedErrorTree(t, err, tt.canary)
+				entries, readErr := os.ReadDir(tmpDir)
+				require.NoError(t, readErr)
+				assert.Empty(t, entries)
+			})
+		}
+	}
+}
+
+func TestPrepareValuesAndVariablesCleansUpOnCancellation(t *testing.T) {
+	tmpDir := t.TempDir()
+	valuesPath := writeTempYAML(t, "value: valid")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	opts := DeployPackageOptions{Config: &UDSBundleConfig{
+		Options:   &bundleinternal.ConfigOptions{TmpDir: tmpDir},
+		Variables: bundleinternal.Variables{"value": "valid"},
+	}}
+
+	_, _, err := NewZarfDeployer(iostreams.IOStreams{}, nil).prepareValuesAndVariables(ctx, iostreams.IOStreams{}, &spec.Package{Name: "app", ValuesFiles: []string{valuesPath}}, opts)
+	require.ErrorIs(t, err, ErrParseValues)
+	require.ErrorIs(t, err, context.Canceled)
+	entries, readErr := os.ReadDir(tmpDir)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries)
+}
+
+func TestDeployPackageLeavesMutationPolicyUnsetForInit(t *testing.T) {
 	pkgDir := t.TempDir()
 	writeMinimalZarfPackage(t, pkgDir, "init")
 
@@ -706,13 +979,51 @@ func TestDeployPackageSetsAgentMutationPolicyForInit(t *testing.T) {
 	//nolint:gosec // G703 treats the test-owned fixture path beneath t.TempDir as attacker-controlled.
 	require.NoError(t, os.WriteFile(zarfYAMLPath, []byte(strings.Replace(string(zarfYAML), "ZarfPackageConfig", "ZarfInitConfig", 1)), 0o600))
 
+	for _, tt := range []struct {
+		name string
+		init *bundleinternal.ZarfInitOptions
+	}{
+		{name: "omitted block"},
+		{name: "omitted policy", init: &bundleinternal.ZarfInitOptions{RegistryPort: 31999}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newDeployTestConfig(1)
+			cfg.Options.ZarfInit = tt.init
+			called := false
+			err := NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{Name: "init", Source: pkgDir}, DeployPackageOptions{
+				Config:    cfg,
+				BundleDir: t.TempDir(),
+				ClusterDeployFn: func(_ context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+					called = true
+					assert.Empty(t, opts.AgentMutationPolicy)
+					return nil
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, called)
+		})
+	}
+}
+
+func TestDeployPackageSetsConfiguredMutationPolicyForInit(t *testing.T) {
+	pkgDir := t.TempDir()
+	writeMinimalZarfPackage(t, pkgDir, "init")
+
+	zarfYAMLPath := filepath.Join(pkgDir, layout.ZarfYAML)
+	zarfYAML, err := os.ReadFile(zarfYAMLPath)
+	require.NoError(t, err)
+	//nolint:gosec // G703 treats the test-owned fixture path beneath t.TempDir as attacker-controlled.
+	require.NoError(t, os.WriteFile(zarfYAMLPath, []byte(strings.Replace(string(zarfYAML), "ZarfPackageConfig", "ZarfInitConfig", 1)), 0o600))
+
+	config := newDeployTestConfig(1)
+	config.Options.ZarfInit = &bundleinternal.ZarfInitOptions{AgentMutationPolicy: "labeled"}
 	called := false
 	err = NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{Name: "init", Source: pkgDir}, DeployPackageOptions{
-		Config:    newDeployTestConfig(1),
+		Config:    config,
 		BundleDir: t.TempDir(),
 		ClusterDeployFn: func(_ context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
 			called = true
-			assert.Equal(t, state.MutationPolicyAll, opts.AgentMutationPolicy)
+			assert.Equal(t, state.MutationPolicyLabeled, opts.AgentMutationPolicy)
 			return nil
 		},
 	})
@@ -787,4 +1098,89 @@ func TestDeployBundleRebindsLoggerAfterPreDeployHook(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotContains(t, errOut.String(), "deploying bundle")
+}
+
+func TestDeployPackagePreservesContextErrors(t *testing.T) {
+	const canary = "backend-secret-canary"
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{name: "success"},
+		{name: "ordinary", cause: errors.New("backend failure")},
+		{name: "canceled", cause: context.Canceled},
+		{name: "deadline", cause: context.DeadlineExceeded},
+		{name: "both", cause: errors.Join(context.Canceled, context.DeadlineExceeded)},
+	} {
+		for _, sensitive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/sensitive=%t", tc.name, sensitive), func(t *testing.T) {
+				pkgDir := t.TempDir()
+				writeMinimalZarfPackage(t, pkgDir, "app")
+				cfg := newDeployTestConfig(1)
+				cfg.SensitiveVariables = map[string]bool{"password": sensitive}
+				var backendErr error
+				if tc.cause != nil {
+					backendErr = fmt.Errorf("%s: %w", canary, tc.cause)
+				}
+				err := NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: pkgDir}, DeployPackageOptions{
+					Config:    cfg,
+					BundleDir: t.TempDir(),
+					ClusterDeployFn: func(context.Context, *layout.PackageLayout, *packager.DeployOptions, bool) error {
+						return backendErr
+					},
+				})
+				if backendErr == nil {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorIs(t, err, ErrDeployPackage)
+				for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+					assert.Equal(t, errors.Is(backendErr, cause), errors.Is(err, cause))
+				}
+				assertRedactedErrorTree(t, err, canary)
+				assert.NotErrorIs(t, err, backendErr)
+			})
+		}
+	}
+}
+
+func assertRedactedErrorTree(t *testing.T, err error, canary string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	assert.NotContains(t, err.Error(), canary)
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			assertRedactedErrorTree(t, cause, canary)
+		}
+	} else {
+		assertRedactedErrorTree(t, errors.Unwrap(err), canary)
+	}
+}
+
+func TestTemplatePreservesContextErrors(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			const canary = "template-secret-canary"
+			valuesPath := writeTempYAML(t, "value: {{ call .vars.value }}")
+			vars := bundleinternal.Variables{"value": func() (string, error) {
+				return "", fmt.Errorf("%s: %w", canary, cause)
+			}}
+			_, err := templateValuesFiles(t.Context(), []string{valuesPath}, vars, t.TempDir())
+			require.ErrorIs(t, err, ErrRenderValues)
+			require.ErrorIs(t, err, cause)
+			assertRedactedErrorTree(t, err, canary)
+		})
+	}
+}
+
+func TestParseValuesPreservesDeadline(t *testing.T) {
+	valuesPath := writeTempYAML(t, "value: valid")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	opts := DeployPackageOptions{Config: newDeployTestConfig(1)}
+	_, _, err := NewZarfDeployer(iostreams.IOStreams{}, nil).prepareValuesAndVariables(ctx, iostreams.IOStreams{}, &spec.Package{Name: "app", ValuesFiles: []string{valuesPath}}, opts)
+	require.ErrorIs(t, err, ErrParseValues)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

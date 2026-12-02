@@ -124,7 +124,7 @@ creation. Do not deploy a bundle, operate a cluster, or write to a registry.
 
 ## Included documentation: docs/how-to-guides/migrate-legacy-to-next.mdx
 
-<!-- Source SHA256: 41f4f22b902258bc7f17e9dbbf1e3482fbd35aace86196c91f5c35e9c13aebf3 -->
+<!-- Source SHA256: fa6ee7318a952480144ac5153258f9042268ab4dd7b98cd1ac08887889b2f1ed -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -317,6 +317,7 @@ For an AI-assisted first pass, follow [Migrate a legacy bundle with an AI coding
    - Keep `architecture`, `log_level`, `tmp_dir`, and `uds_cache` in the Next `options` block. Change `oci_concurrency` to `concurrency`. The legacy `--tmpdir` flag becomes `--tmp-dir`; `--uds-cache` keeps its name.
    - Next caches package and bundle OCI bytes under `<uds-cache>/bundle-oci/images`, separate from Legacy cache content. Explicit `--uds-cache` overrides `options.uds_cache`.
    - Replace `insecure` with `plain_http` or `skip_tls_verify`, depending on the registry behavior you need. Configure signature verification separately.
+   - If your bundle customizes Zarf init, move supported `INIT_*` settings to [`options.zarf_init`](/cli/reference/next/config-uds-hcl/#zarf-init-options) in `config.uds.hcl`. For example, `INIT_REGISTRY_NODEPORT` becomes `registry_port`. Configure storage classes through the init package's values instead.
    - Next has no equivalents for `retries` or `UDS_<NAME>` environment variables.
 
    Next applies built-in defaults, then `config.uds.hcl` values, then explicit command-line flags. `config.uds.hcl` overrides matching values in the adjacent `defaults.uds.hcl`, then command-line flags override `config.uds.hcl`.
@@ -378,11 +379,13 @@ Continue when the workload is Ready.
 
 ## Included documentation: docs/reference/next/bundle-uds-hcl.mdx
 
-<!-- Source SHA256: be88263cd0c728718397d32c82649a9f8c9c8c9ade5eb0bc56275ebaf88b05e9 -->
+<!-- Source SHA256: 3690b5eea2b578ab5bcdf2acc6d586d436294aae48b0f53ba700a32a35281e79 -->
 
 `bundle.uds.hcl` is the source definition for a UDS CLI Next bundle. It declares the bundle identity and the Zarf packages that become part of the bundle artifact or are deployed directly in development mode.
 
 The file must be named exactly `bundle.uds.hcl`. It is distinct from `defaults.uds.hcl`, which supplies bundle-level default variables, and `config.uds.hcl`, which supplies consumer-owned deploy-time settings.
+
+Use `sensitive(value)` in any evaluated expression in this file, including locals, metadata, and package fields. For example, `namespace = sensitive("private-team")` passes the namespace to Zarf and masks it in diagnostics. Block labels and `depends_on` use static syntax. Artifacts and requested command results retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts and the [configuration reference](#migration-doc-docs-reference-next-config-uds-hcl-mdx) for override behavior.
 
 ## Top-level structure
 
@@ -538,6 +541,8 @@ optional_components = [
 ]
 ```
 
+Selectors support Zarf glob patterns such as `*` and `metrics-*`. When selectors overlap, the last matching selector wins: `["*", "-debug-shell"]` includes optional components except `debug-shell`. Required components remain selected. Required and default selection follows the package's Zarf API version; `v1beta1` packages have optional components and no default component setting.
+
 Component names must not be empty or repeated. Component selection is not a deploy-time bundle variable.
 
 ## `signature_verification`
@@ -591,9 +596,11 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: f6f58a975afb7896abff636370fdc40bca69dbfd2e1a2f0accaac82e3d523b43 -->
+<!-- Source SHA256: 178e2ca3b3766a12830ae4fc834fcfbfd566cf462421f373dc2f865e2d257ddb -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
+
+Use `sensitive(value)` in any evaluated attribute, including nested signature verification settings, options, and variables. UDS masks matching values in diagnostics. Command results and artifacts retain their actual values. See the [helper function reference](/cli/reference/next/helper-functions/) for supported contexts.
 
 This file is distinct from `bundle.uds.hcl`, which defines the bundle, and `defaults.uds.hcl`, which stores bundle-provided default variables.
 
@@ -602,7 +609,7 @@ This file is distinct from `bundle.uds.hcl`, which defines the bundle, and `defa
 The file supports these top-level attributes and blocks.
 
 | Attribute or block | Type | Required | Default | Purpose |
-|---|---|---:|---|---|
+| --- | --- | ---: | --- | --- |
 | `options` | block | No | Operation defaults | Configure CLI operation options. |
 | `signature_verification` | block | No | No policy | Configure trust for bundle artifact signatures. |
 | `variables` | object | No | Omitted | Supply deploy-time values to the bundle. |
@@ -631,8 +638,10 @@ CLI_FEATURES=NextMode=true uds bundle deploy \
 
 The `options` block configures operation-wide behavior. Config values override built-in defaults and yield to explicit CLI flags.
 
-| Attribute | Type | Effective default | Validation and behavior |
-|---|---|---|---|
+For example, `uds_cache = sensitive(file("cache-path.txt"))` reads a cache path from a file beside `config.uds.hcl`. A flag that overrides a marked option also receives its mark.
+
+| Attribute or block | Type | Effective default | Validation and behavior |
+| --- | --- | --- | --- |
 | `log_level` | string | `"info"` | Accepts `debug`, `info`, `warn`, or `error`. `warning` is accepted as an alias for `warn`. |
 | `architecture` | string | The current runtime architecture | Selects the target architecture for architecture-aware bundle and package operations. |
 | `skip_architecture_check` | boolean | `false` | Skips package-to-cluster architecture compatibility checks for `bundle deploy` and `bundle dev deploy`. |
@@ -641,6 +650,7 @@ The `options` block configures operation-wide behavior. Config values override b
 | `tmp_dir` | string | The operating system temporary directory | Must name an existing directory when set. |
 | `uds_cache` | string | `~/.uds-cache` | Cache root. `~` and `~/` expand to your home directory. Explicit `--uds-cache` overrides this value with the same expansion. |
 | `concurrency` | integer | `10` | Values from `1` to `25` are accepted. `0` is treated as unset and uses the default of `10`. |
+| [`zarf_init`](#zarf-init-options) | block | Zarf defaults | Configures Zarf init options for init packages in the bundle. |
 
 > [!WARNING]
 > `skip_architecture_check` disables architecture compatibility validation. It does not modify package images or verify that they can run in the eventual target environment. Before using it, independently verify that the package architecture is appropriate for the deployment workflow.
@@ -670,6 +680,45 @@ options {
 }
 ```
 
+### Zarf init options
+
+Use the optional `options.zarf_init` block to customize Zarf initialization. `bundle deploy` and `bundle dev deploy` apply the same settings to every Zarf init package in the bundle, other packages do not receive these settings.
+For example, to initialize with an external registry, replace the address and username below and create `secrets/registry-password.txt` relative to `config.uds.hcl`. Zarf uses the push credentials for pulls when separate pull credentials are omitted.
+
+```hcl title="config.uds.hcl"
+options {
+  zarf_init {
+    registry_mode          = "external"
+    registry_url           = "registry.example.com:5000"
+    registry_push_username = "zarf-push"
+    registry_push_password = sensitive(file("secrets/registry-password.txt"))
+  }
+}
+```
+
+| Attribute | Type | Purpose |
+| --- | --- | --- |
+| `registry_mode` | string | `nodeport`, `proxy`, or `external`. `external` requires `registry_url`. |
+| `registry_url` | string | External registry address, without a URL scheme. Requires both registry push credentials. Do not combine with an internal registry mode, registry port or secret, or injector settings. |
+| `registry_push_username`, `registry_push_password` | string | Credentials with permission to push images. |
+| `registry_pull_username`, `registry_pull_password` | string | Separate credentials for pulling images. |
+| `registry_port` | integer | Internal registry port for `nodeport` or `proxy` mode. |
+| `registry_secret` | string | Secret value for the internal registry, not a Kubernetes Secret name. |
+| `git_url` | string | External Git server URL. Requires both Git push credentials. |
+| `git_push_username`, `git_push_password` | string | Credentials with permission to push repositories. The password can be a token. |
+| `git_pull_username`, `git_pull_password` | string | Separate credentials for pulling repositories. |
+| `injector_image` | string | Bootstrap injector image. In `proxy` mode, Zarf can reuse a previously saved injector image. |
+| `injector_port` | integer | Port for the bootstrap injector. |
+| `agent_mutation_policy` | string | `all` mutates by default; `labeled` requires an opt-in label. |
+| `agent_tls_ca`, `agent_tls_cert`, `agent_tls_key` | string | PEM contents, not paths. Supply all three together. The certificate must match the key and be valid for the Zarf agent. |
+
+> [!WARNING]
+> With Zarf v1.0.1, switching an existing internal registry from `nodeport` to `proxy` without `injector_image` can fail after partially updating the saved registry mode, address, and injector state. See [zarf-dev/zarf#5725](https://github.com/zarf-dev/zarf/issues/5725)
+
+**On an existing cluster:** Redeploying init does not replace the saved registry or Git endpoints or credentials, internal registry secret, or agent TLS. Use `CLI_FEATURES=NextMode=true uds tools zarf tools update-creds` for supported updates, including switching to an external registry. Internal registry mode and port and injector settings follow Zarf's re-init behavior.
+
+Configure chart settings such as storage classes through the init package's values, not `zarf_init`.
+
 ## `signature_verification`
 
 This block defines the consumer's trust policy for a bundle artifact. It is separate from the package signature policy in each `package` block of `bundle.uds.hcl`, and it is separate from the signing options used by `bundle create` and `bundle sign`.
@@ -683,7 +732,7 @@ signature_verification {
 ```
 
 | Attribute or block | Type | Required | Description |
-|---|---|---:|---|
+| --- | --- | ---: | --- |
 | `public_key` | string | One method | Public key contents used to verify a key-signed bundle. Use `file()` when the key is stored in a file. |
 | `keyless` | block | One method | Constraints for a keyless certificate and its OIDC issuer. |
 | `keyless.certificate_identity` | string | One identity | Exact certificate identity to trust. |
@@ -721,7 +770,7 @@ variables = {
 }
 ```
 
-Variables are used by `bundle dev deploy` and `bundle deploy`. Top-level scalar values are also exposed to Zarf as uppercase variable names. Nested objects and collection values are intended for [Zarf package values](https://docs.zarf.dev/ref/package-values/) file templates.
+Variables are used by `bundle dev deploy` and `bundle deploy` to render [Zarf package values](https://docs.zarf.dev/ref/package-values/) file templates. For `v1alpha1` Zarf packages, top-level scalar values are also exposed as uppercase Zarf variable names. For `v1beta1` Zarf packages, including Zarf 1.x init packages, use values file templates to pass bundle variables into package values.
 
 A package values file can read variables with Go template expressions:
 
@@ -733,20 +782,49 @@ auditLogs: {{ .vars.features.audit_logs }}
 
 When the resolved configuration contains variables, the values file is rendered at deployment time. A referenced variable that is missing from the merged variable set causes deployment to fail. Values files pass through without UDS variable templating only when every configuration layer omits the `variables` attribute. An explicit empty object (`variables = {}`) still renders values files.
 
+Zarf 1.x records deployment configuration, including package values and legacy variable overrides, in Kubernetes package Secrets. Restrict access to those Secrets when values contain credentials. Deployment fails if Zarf cannot write its package state.
+
 Config variables do not change the bundle definition, package sources, package signature policies, or the set of packages in the artifact.
+
+To mark variables as sensitive, use `sensitive(value)` inside the `variables` object in `config.uds.hcl` or `defaults.uds.hcl`. It marks the top-level variable as sensitive:
+
+```hcl title="config.uds.hcl"
+variables = {
+  # Replace the example placeholder values as needed.
+  example_token = sensitive("replace-me")
+  password = sensitive(file("secrets/password.txt"))
+  registry = {
+    example_credential = sensitive("replace-me-too")
+  }
+}
+```
+
+Create `secrets/password.txt` beside `config.uds.hcl`. Nested marks apply to the top-level variable and survive defaults, config, and `--set` overrides.
+
+Both deploy commands accept `--set 'token=sensitive("example-token")'`. Quote the whole argument so the shell passes the expression to UDS. A value entered on the command line can also appear in shell history or the process argument list. Use a config file for credentials.
+
+Templates and Zarf receive unchanged values:
+
+```yaml title="values/app.yaml"
+exampleToken: {{ printf "%q" .vars.example_token }}
+password: {{ printf "%q" .vars.password }}
+exampleCredential: {{ printf "%q" .vars.registry.example_credential }}
+```
+
+UDS uses reduced backend logging and sanitized errors for all variables. UDS masks known sensitive values in standard logs with `***`. Deployments stay parallel and share redaction until all sensitive backend calls finish. Matching may miss transformed values or mask unrelated logs. Do not reconfigure global logging during deployment. Artifact defaults remain plaintext.
 
 ## Precedence and timing
 
 The two configuration categories resolve independently:
 
 | Category | Lowest precedence | Higher precedence | Highest precedence |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Operation options | Built-in defaults | `config.uds.hcl` `options` | Explicit CLI flags |
 | Bundle variables | Adjacent or embedded `defaults.uds.hcl` | `config.uds.hcl` `variables` | Deploy `--set` flags |
 
 For variables, nested objects are deep-merged. A scalar or collection in a higher-precedence layer replaces the corresponding lower-precedence value as a whole. For an artifact deployment, defaults embedded in the artifact are the base layer. For `bundle dev deploy`, the adjacent `defaults.uds.hcl` file is the base layer.
 
-Both `bundle deploy` and `bundle dev deploy` accept repeatable `--set key=value` flags. Plain values are strings, while booleans, numbers, HCL lists, and HCL objects retain their types. Quote ambiguous values to force strings:
+Both `bundle deploy` and `bundle dev deploy` accept repeatable `--set key=value` flags. Plain values are strings. Booleans, numbers, lists, objects, and expressions using `sensitive()` retain their HCL types. The `file()` function requires a file-backed HCL document. Quote ambiguous values to force strings:
 
 ```bash
 CLI_FEATURES=NextMode=true uds bundle dev deploy ./my-bundle \
@@ -779,8 +857,9 @@ The path must identify an existing regular UTF-8 file. Missing files, directorie
 These settings apply to the following bundle commands.
 
 | Config content | Commands that consume it | Effect |
-|---|---|---|
-| `options` | All `uds bundle` commands that resolve common options | Sets logging, architecture, registry transport, cache and temporary directories, and concurrency behavior. |
+| --- | --- | --- |
+| General `options` attributes | All `uds bundle` commands that resolve common options | Sets logging, architecture, registry transport, cache and temporary directories, and concurrency behavior. |
+| `options.zarf_init` | `bundle dev deploy`, `bundle deploy` | Applies initialization settings only to Zarf init packages. |
 | `variables` | `bundle dev deploy`, `bundle deploy` | Renders package values files and supplies supported top-level scalar Zarf variables. |
 | `signature_verification` | `bundle inspect`, `bundle verify`, `bundle pull`, `bundle deploy`, `bundle reconfigure`, `bundle remove` (artifact sources only) | Supplies the default consumer policy for bundle artifact signature verification. |
 
@@ -959,7 +1038,7 @@ Replace `<ARCH>` with the target architecture, such as `amd64` or `arm64`.
 
 ## Included documentation: docs/how-to-guides/verify-keyless-package-signatures.mdx
 
-<!-- Source SHA256: 64831ad762d83a3c09d17b841ac71c72d5e6d9fdb48f51bdc1243dfc925db335 -->
+<!-- Source SHA256: 980f8a9581f2683b0a6b60d40427a960e38ef7d7c47f9d118a7a604bd17cc4d1 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -1021,7 +1100,7 @@ packages:
    packages:
      - name: init
        repository: ghcr.io/zarf-dev/packages/init
-       ref: v0.89.0
+       ref: v1.0.1
        keylessVerification:
          certificateIdentityRegexp: https://github\.com/zarf-dev/zarf/\.github/workflows/release\.yml@refs/tags/v\d+\.\d+\.\d+
          certificateOIDCIssuer: https://token.actions.githubusercontent.com

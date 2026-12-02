@@ -50,7 +50,7 @@ concurrency, and prompt flags are rejected when supplied.`,
 	}
 	cmd.Flags().StringArrayVarP(&o.Variables, "set", "s", nil, "set a variable using key=value (repeatable)")
 	cmd.Flags().BoolVar(&o.SkipTemplateEvaluation, "skip-template-evaluation", false, "skip values-template execution, retaining syntax and other local checks")
-	return cmd
+	return WithHCLDiagnostics(cmd, &o.IOStreams)
 }
 
 // Complete collects CLI-only settings without resolving deployment configuration.
