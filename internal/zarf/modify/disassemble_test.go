@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	goyaml "github.com/goccy/go-yaml"
 	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
@@ -78,6 +81,14 @@ func TestDisassembleRoundTripsThroughZarfOffline(t *testing.T) {
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], "last resort")
 	assert.Contains(t, warnings[0], "upstream source")
+	assert.Contains(t, warnings[0], "uds package mod diff")
+	clean, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	assert.Empty(t, clean.Changes)
+	assert.Equal(t, pkgLayout.Digest(), clean.PackageDigest)
+	assert.Equal(t, filepath.Base(archivePath), clean.SourceHint)
+	// The report depends only on the captured baseline, not the source artifact.
+	require.NoError(t, os.Remove(archivePath))
 
 	generated, err := load.PackageDefinition(t.Context(), outputDir, load.DefinitionOptions{SkipVersionCheck: true})
 	require.NoError(t, err)
@@ -131,6 +142,8 @@ func TestDisassembleRoundTripsThroughZarfOffline(t *testing.T) {
 	repoSource, err := url.Parse(pkg.Components[0].Repositories[0].URL)
 	require.NoError(t, err)
 	assert.Contains(t, repoSource.Path, filepath.ToSlash(outputDir))
+	require.DirExists(t, filepath.Join(repoSource.Path, ".git"))
+	require.FileExists(t, filepath.Join(repoSource.Path, ".git", "HEAD"))
 	repo, err := git.PlainOpen(repoSource.Path)
 	require.NoError(t, err)
 	worktree, err := repo.Worktree()
@@ -151,12 +164,35 @@ func TestDisassembleRoundTripsThroughZarfOffline(t *testing.T) {
 	assert.Contains(t, string(generatedYAML), "\ncomponents:\n  - name: app\n")
 	disassemblyJSON, err := os.ReadFile(filepath.Join(outputDir, disassemblyMetadataDir, disassemblyMetadataFile))
 	require.NoError(t, err)
-	assert.JSONEq(t, fmt.Sprintf("{\n  \"formatVersion\": \"v1alpha1\",\n  \"architecture\": %q,\n  \"flavor\": \"\"\n}\n", packageArchitecture), string(disassemblyJSON))
+	var metadata disassemblyMetadataJSON
+	require.NoError(t, json.Unmarshal(disassemblyJSON, &metadata))
+	assert.Equal(t, disassemblyFormatVersion, metadata.FormatVersion)
+	assert.Equal(t, packageArchitecture, metadata.Architecture)
+	assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
+	assert.NotEmpty(t, metadata.Files)
+	for _, record := range metadata.Files {
+		require.NotNil(t, record.Path)
+		assert.NotContains(t, *record.Path, ".git")
+		assert.NotContains(t, *record.Path, ".uds")
+	}
+	changed, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	require.Len(t, changed.Changes, 1)
+	assert.Contains(t, renderPatch(t, changed.Changes[0].Patch), "+edited offline repository")
+	assert.NotContains(t, string(generatedYAML), ".uds")
 
 	reassembled := assembleTestPackage(t, outputDir, load.DefinitionOptions{SkipVersionCheck: true}, assemble.AssembleOptions{
 		SkipSBOM: true, OCIConcurrency: 1, CachePath: t.TempDir(),
 	})
 	defer func() { require.NoError(t, reassembled.Cleanup()) }()
+	assert.NoDirExists(t, filepath.Join(reassembled.DirPath(), ".uds"))
+	componentDir := t.TempDir()
+	require.NoError(t, archive.Decompress(t.Context(), filepath.Join(reassembled.DirPath(), layout.ComponentsDir, "app.tar"), componentDir, archive.DecompressOpts{}))
+	require.NoError(t, filepath.WalkDir(componentDir, func(_ string, entry os.DirEntry, err error) error {
+		require.NoError(t, err)
+		assert.NotEqual(t, ".uds", entry.Name(), "rebuilt component must not contain the private baseline")
+		return nil
+	}))
 	reassembledRepositoryRoot, err := reassembled.GetComponentDir(t.Context(), t.TempDir(), pkg.Components[0].Name, layout.RepoComponentDir)
 	require.NoError(t, err)
 	reassembledRepositoryName, err := transform.GitURLtoFolderName(pkg.Components[0].Repositories[0].URL)
@@ -211,6 +247,71 @@ func TestDisassembleRoundTripsCollidingManifestBasenames(t *testing.T) {
 	assert.Equal(t, rendered, gotRendered)
 }
 
+func TestDisassembleRejectsUnsupportedFilenamesWithoutPublishingOutput(t *testing.T) {
+	sourceDir := copyFixture(t, "flavored")
+	assetDir := filepath.Join(sourceDir, "payload.txt")
+	require.NoError(t, os.Remove(assetDir))
+	require.NoError(t, os.Mkdir(assetDir, 0o700))
+	// Linux and macOS allow backslashes in filenames, but Zarf rejects them
+	// when extracting package entries on every platform.
+	require.NoError(t, os.WriteFile(filepath.Join(assetDir, `non-portable\name`), []byte("text\n"), 0o600))
+	pkgLayout := assembleTestPackage(t, sourceDir, load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
+	t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
+	archivePath, err := pkgLayout.Archive(t.Context(), t.TempDir(), 0)
+	require.NoError(t, err)
+	parent := t.TempDir()
+	outputDir := filepath.Join(parent, "source")
+	_, err = Disassemble(t.Context(), Options{PackageOptions: testPackageOptions(t), Source: archivePath, OutputDir: outputDir})
+	require.ErrorContains(t, err, "contains backslash")
+	assert.NoDirExists(t, outputDir)
+	entries, err := os.ReadDir(parent)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "failed disassembly must not publish source or leave staging behind")
+}
+
+func TestDisassembleDiffPreservesNonUTF8Paths(t *testing.T) {
+	sourceDir := copyFixture(t, "flavored")
+	assetDir := filepath.Join(sourceDir, "payload.txt")
+	require.NoError(t, os.Remove(assetDir))
+	require.NoError(t, os.Mkdir(assetDir, 0o700))
+	const dir, name = "folder-\xff", "note-\xfe.txt"
+	err := os.Mkdir(filepath.Join(assetDir, dir), 0o700)
+	if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+		t.Skipf("test filesystem does not support non-UTF-8 filenames: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(assetDir, dir, name), []byte("original\n"), 0o600))
+	loadOpts := load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}
+	pkg := assembleTestPackage(t, sourceDir, loadOpts, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
+	t.Cleanup(func() { require.NoError(t, pkg.Cleanup()) })
+	archivePath, err := pkg.Archive(t.Context(), t.TempDir(), 0)
+	require.NoError(t, err)
+
+	outputDir := filepath.Join(t.TempDir(), "source")
+	_, err = Disassemble(t.Context(), Options{PackageOptions: testPackageOptions(t), Source: archivePath, OutputDir: outputDir})
+	require.NoError(t, err)
+	definition, err := load.PackageDefinition(t.Context(), outputDir, loadOpts)
+	require.NoError(t, err)
+	require.Len(t, definition.Components, 1)
+	require.Len(t, definition.Components[0].Files, 1)
+	nameInSource := filepath.Join(definition.Components[0].Files[0].Source, dir, name)
+	contents, err := os.ReadFile(filepath.Join(outputDir, BaselineDir, nameInSource))
+	require.NoError(t, err)
+	assert.Equal(t, "original\n", string(contents))
+	clean, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	assert.Empty(t, clean.Changes)
+
+	require.NoError(t, os.WriteFile(filepath.Join(outputDir, nameInSource), []byte("edited\n"), 0o600))
+	result, err := Diff(t.Context(), outputDir)
+	require.NoError(t, err)
+	require.Len(t, result.Changes, 1)
+	assert.Equal(t, filepath.ToSlash(nameInSource), result.Changes[0].Path())
+	patch := renderPatch(t, result.Changes[0].Patch)
+	assert.Contains(t, patch, "folder-\\xff/note-\\xfe.txt")
+	assert.Contains(t, patch, "-original\n+edited\n")
+}
+
 func TestDisassemblePullsOCIPackage(t *testing.T) {
 	nonHostArchitecture := "arm64"
 	if runtime.GOARCH == nonHostArchitecture {
@@ -247,9 +348,13 @@ func TestDisassemblePullsOCIPackage(t *testing.T) {
 				OutputDir:      outputDir,
 			})
 			require.NoError(t, err)
-			metadata, err := readDisassemblyMetadata(outputDir)
+			root, err := os.OpenRoot(outputDir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, root.Close()) })
+			metadata, err := readDisassemblyMetadata(root)
 			require.NoError(t, err)
 			assert.Equal(t, tc.packageArchitecture, metadata.Architecture)
+			assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
 			reassembled := assembleTestPackage(t, outputDir, load.DefinitionOptions{SkipVersionCheck: true}, assemble.AssembleOptions{SkipSBOM: true, OCIConcurrency: 1, CachePath: t.TempDir()})
 			t.Cleanup(func() { require.NoError(t, reassembled.Cleanup()) })
 			assert.Equal(t, tc.packageArchitecture, reassembled.Definition().Build.Architecture)
@@ -362,12 +467,26 @@ func TestZarfPackageSchemaChangesRequireDisassemblyReview(t *testing.T) {
 
 func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		unversioned bool
-		wantVersion string
+		name             string
+		unversioned      bool
+		wantVersion      string
+		metadataOverride string
+		diffError        string
 	}{
 		{name: "versioned", wantVersion: "1.0.0-disassembled"},
 		{name: "unversioned", unversioned: true, wantVersion: "disassembled"},
+		{
+			name:             "released metadata without baseline",
+			wantVersion:      "1.0.0-disassembled",
+			metadataOverride: `{"formatVersion":"v1alpha1","architecture":"amd64","flavor":"offline"}`,
+			diffError:        "has no diff baseline",
+		},
+		{
+			name:             "current metadata with invalid baseline",
+			wantVersion:      "1.0.0-disassembled",
+			metadataOverride: `{"formatVersion":"v1alpha2","architecture":"amd64","flavor":"offline","packageDigest":"invalid","files":null}`,
+			diffError:        "invalid source package digest",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sourceDir := copyFixture(t, "flavored")
@@ -394,9 +513,22 @@ func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 			assert.Equal(t, "offline", generated.Components[0].Selector.Flavor)
 			assert.Equal(t, tc.wantVersion, generated.Metadata.Version)
 
-			metadata, err := readDisassemblyMetadata(outputDir)
+			root, err := os.OpenRoot(outputDir)
 			require.NoError(t, err)
-			assert.Equal(t, disassemblyMetadata{FormatVersion: "v1alpha1", Architecture: "amd64", Flavor: "offline"}, metadata)
+			t.Cleanup(func() { require.NoError(t, root.Close()) })
+			metadata, err := readDisassemblyMetadata(root)
+			require.NoError(t, err)
+			assert.Equal(t, disassemblyFormatVersion, metadata.FormatVersion)
+			assert.Equal(t, "amd64", metadata.Architecture)
+			assert.Equal(t, "offline", metadata.Flavor)
+			assert.Equal(t, pkgLayout.Digest(), metadata.PackageDigest)
+			if tc.metadataOverride != "" {
+				require.NoError(t, root.RemoveAll(BaselineDir))
+				require.NoError(t, root.WriteFile(disassemblyMetadataDir+"/"+disassemblyMetadataFile, []byte(tc.metadataOverride+"\n"), helpers.ReadWriteUser))
+				diff, err := Diff(t.Context(), outputDir)
+				require.ErrorContains(t, err, tc.diffError)
+				assert.Equal(t, DiffResult{}, diff)
+			}
 
 			result, err := Reassemble(t.Context(), ReassembleOptions{PackageOptions: testPackageOptions(t), SourceDir: outputDir, Output: t.TempDir()})
 			require.NoError(t, err)
@@ -411,6 +543,21 @@ func TestDisassemblePreservesFlavorSelectors(t *testing.T) {
 	}
 }
 
+func TestReassembleRejectsSymlinkRoot(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "source-link")
+	require.NoError(t, os.Symlink(t.TempDir(), link))
+	opts := ReassembleOptions{PackageOptions: testPackageOptions(t), Output: t.TempDir()}
+	for _, suffix := range []string{"", string(os.PathSeparator)} {
+		opts.SourceDir = link + suffix
+		result, err := Reassemble(t.Context(), opts)
+		require.ErrorContains(t, err, "must be a directory, not a file or symlink", "source path: %q", opts.SourceDir)
+		assert.Empty(t, result)
+	}
+	entries, err := os.ReadDir(opts.Output)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 func TestReassembleRejectsInvalidDisassembledSource(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -421,7 +568,7 @@ func TestReassembleRejectsInvalidDisassembledSource(t *testing.T) {
 			name: "version suffix",
 			prepare: func(t *testing.T) string {
 				sourceDir := copyFixture(t, "flavored")
-				require.NoError(t, writeDisassemblyMetadata(sourceDir, "amd64", "offline"))
+				require.NoError(t, captureBaseline(t.Context(), sourceDir, "amd64", "offline", digest.FromString("package").String(), "package.tar.zst"))
 				return sourceDir
 			},
 			wantError: `must end with "disassembled"`,
@@ -436,7 +583,7 @@ func TestReassembleRejectsInvalidDisassembledSource(t *testing.T) {
 				contents = bytes.Replace(contents, []byte("version: 1.0.0"), []byte("version: 1.0.0-disassembled"), 1)
 				//nolint:gosec // G703 treats the test-owned fixture path beneath t.TempDir as attacker-controlled.
 				require.NoError(t, os.WriteFile(definitionPath, contents, helpers.ReadWriteUser))
-				require.NoError(t, writeDisassemblyMetadata(sourceDir, "arm64", "offline"))
+				require.NoError(t, captureBaseline(t.Context(), sourceDir, "arm64", "offline", digest.FromString("package").String(), "package.tar.zst"))
 				return sourceDir
 			},
 			wantError: `package architecture "amd64" does not match disassembly metadata architecture "arm64"`,
