@@ -52,6 +52,7 @@ func TestLintValuesTemplates(t *testing.T) {
 		want     string
 	}{
 		{name: "plain values", template: "replicas: 2\n"},
+		{name: "variables context is not nil", template: "{{ if eq .vars nil }}{{ .vars.missing }}{{ end }}"},
 		{name: "missing variables fail by default", template: "hostname: {{ .vars.domain }}", want: "--skip-template-evaluation"},
 		{name: "skip execution", template: "hostname: {{ .vars.domain }}", skip: true},
 		{name: "skip still checks syntax", template: "hostname: {{", skip: true, want: "invalid values template syntax"},
@@ -59,31 +60,27 @@ func TestLintValuesTemplates(t *testing.T) {
 		{name: "named helper", template: "{{ define \"values\" }}helper{{ end }}\nmessage: {{ template \"values\" }}"},
 		{name: "not YAML validation", template: "not: [yaml", skip: false},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			root := fixture(t, `values_files = ["values.yaml"]`)
-			put(t, root, "values.yaml", tt.template)
-			diagnostics, err := Lint(t.Context(), root, Options{Variables: []string{"unused=true"}, SkipTemplateEvaluation: tt.skip})
-			require.NoError(t, err)
-			if tt.want == "" {
-				assert.Empty(t, diagnostics)
-				return
-			}
-			require.Len(t, diagnostics, 1)
-			assert.Equal(t, filepath.Join(root, "values.yaml"), diagnostics[0].Path)
-			assert.Equal(t, 1, diagnostics[0].Line)
-			assert.Contains(t, diagnostics[0].Message, tt.want)
-			assert.Contains(t, diagnostics[0].Message, `package "app"`)
-		})
-	}
-}
-
-func TestLintValuesWithoutVariables(t *testing.T) {
-	root := fixture(t, `values_files = ["values.yaml"]`)
-	put(t, root, "values.yaml", `message: "literal {{ text }}"`)
-	for _, skip := range []bool{false, true} {
-		diagnostics, err := Lint(t.Context(), root, Options{SkipTemplateEvaluation: skip})
-		require.NoError(t, err)
-		assert.Empty(t, diagnostics)
+		for _, withVariables := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/variables=%t", tt.name, withVariables), func(t *testing.T) {
+				root := fixture(t, `values_files = ["values.yaml"]`)
+				put(t, root, "values.yaml", tt.template)
+				opts := Options{SkipTemplateEvaluation: tt.skip}
+				if withVariables {
+					opts.Variables = []string{"unused=true"}
+				}
+				diagnostics, err := Lint(t.Context(), root, opts)
+				require.NoError(t, err)
+				if tt.want == "" {
+					assert.Empty(t, diagnostics)
+					return
+				}
+				require.Len(t, diagnostics, 1)
+				assert.Equal(t, filepath.Join(root, "values.yaml"), diagnostics[0].Path)
+				assert.Equal(t, 1, diagnostics[0].Line)
+				assert.Contains(t, diagnostics[0].Message, tt.want)
+				assert.Contains(t, diagnostics[0].Message, `package "app"`)
+			})
+		}
 	}
 }
 

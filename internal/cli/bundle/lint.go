@@ -33,7 +33,8 @@ func NewLintCommand(streams iostreams.IOStreams) *cobra.Command {
 Accepts a directory containing bundle.uds.hcl or a direct definition path;
 defaults to the current directory. Nested bundles are not searched.
 Adjacent defaults.uds.hcl loads automatically; config loads only with --config.
-When variables are configured, lint checks and executes values templates.
+Lint always checks values-template syntax and executes templates by default,
+using an empty variables map when none are supplied.
 Use --skip-template-evaluation to check template syntax without executing it.
 Lint prints text output. Output-format, registry, cache, temporary-directory,
 concurrency, and prompt flags are rejected when supplied.`,

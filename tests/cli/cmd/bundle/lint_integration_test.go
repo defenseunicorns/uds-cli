@@ -44,6 +44,7 @@ func lintCLI(t *testing.T, args ...string) (string, error) {
 
 func TestLintCommandEvaluationAndOptOut(t *testing.T) {
 	root := lintSource(t)
+	require.NoError(t, os.Remove(filepath.Join(root, "defaults.uds.hcl")))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{ .vars.domain }}\n"), 0o600))
 	output, err := lintCLI(t, "bundle", "lint", root, "--architecture", "amd64")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
@@ -57,6 +58,14 @@ func TestLintCommandEvaluationAndOptOut(t *testing.T) {
 	output, err = lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64", "-s", "domain=ci.example.test")
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{"), 0o600))
+	for _, flags := range [][]string{nil, {"--skip-template-evaluation"}} {
+		args := append([]string{"bundle", "lint", root, "-a", "amd64"}, flags...)
+		output, err := lintCLI(t, args...)
+		require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
+		assert.Contains(t, output, "invalid values template syntax")
+	}
 }
 
 func TestLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {

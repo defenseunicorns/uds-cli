@@ -123,13 +123,13 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 	// Source deploy applies --set to the selected config before merging in
 	// bundle defaults. Deep merges with scalar overrides depend on that order.
 	variables := bundle.MergeVariables(defaultVariables, bundle.MergeVariables(configVariables, set))
+	if variables == nil {
+		variables = make(bundle.Variables)
+	}
 	sensitive := bundle.MergeSensitiveVariables(defaultSensitive, bundle.MergeSensitiveVariables(configSensitive, setSensitive))
 	scope.Add(variables.SensitiveValues(sensitive)...)
-	// Deployment treats values files as plain YAML when no variables are
-	// configured. Invalid variable inputs still allow syntax checks.
-	variableErrors := len(diagnostics) > 0
-	checkTemplates := variables != nil || variableErrors
-	executeTemplates := !variableErrors && !opts.SkipTemplateEvaluation
+	// Invalid variable inputs suppress execution, but syntax is always checked.
+	executeTemplates := len(diagnostics) == 0 && !opts.SkipTemplateEvaluation
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -160,9 +160,6 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 				if err != nil {
 					d := doc.at(valuesPosition(valuesExpressions(), pkgIndex, index), fmt.Sprintf("package %q: cannot read referenced values file %q", pkg.Name, path))
 					diagnostics = append(diagnostics, d)
-					continue
-				}
-				if !checkTemplates {
 					continue
 				}
 				if d := values.checkTemplate(variables, executeTemplates); d != nil {
