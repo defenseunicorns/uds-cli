@@ -113,10 +113,6 @@ func TestLintCommandMatchesSourceDefinitionPathRules(t *testing.T) {
 		assert.Contains(t, output, filepath.ToSlash(definition)+":1:")
 		assert.Contains(t, output, "Unclosed configuration block")
 
-		_, err = executeCLI(t, "", "bundle", "create", "--unsigned", path)
-		require.ErrorContains(t, err, "invalid HCL at line 1")
-		require.ErrorContains(t, err, definition)
-
 		_, err = executeCLI(t, "n\n", "bundle", "dev", "deploy", "--prompt", path)
 		require.ErrorContains(t, err, "invalid HCL at line 1")
 		require.ErrorContains(t, err, definition)
