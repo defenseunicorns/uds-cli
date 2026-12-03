@@ -834,10 +834,10 @@ func TestParseDefaultsMixedInvalidContentPreservesDiagnostic(t *testing.T) {
 	path := writeTempHCL(t, "options {}\nunknown = true")
 
 	_, _, err := ParseDefaults(t.Context(), path)
-	assert.ErrorIs(t, err, ErrInvalidDefaults)
-	assert.ErrorContains(t, err, path)
-	assert.ErrorContains(t, err, `"options"`)
-	assert.ErrorContains(t, err, `"unknown"`)
+	require.ErrorIs(t, err, ErrInvalidDefaults)
+	require.ErrorContains(t, err, path)
+	require.ErrorContains(t, err, `"options"`)
+	require.ErrorContains(t, err, `"unknown"`)
 	var diagnostic *HCLDiagnosticError
 	require.ErrorAs(t, err, &diagnostic)
 	assert.Equal(t, 1, diagnostic.Line)
