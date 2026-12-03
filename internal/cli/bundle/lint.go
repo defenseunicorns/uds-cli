@@ -35,8 +35,7 @@ defaults to the current directory. Nested bundles are not searched.
 Adjacent defaults.uds.hcl loads automatically; config loads only with --config.
 Lint checks that referenced values files exist and contain valid template syntax,
 but does not execute templates or require deployment variables.
-Lint prints text output. Non-text output formats, registry, cache,
-temporary-directory, concurrency, and prompt flags are rejected when supplied.`,
+Lint prints text output and rejects non-text output formats.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Complete(cmd, args); err != nil {
@@ -68,11 +67,6 @@ func (o *LintOptions) Complete(cmd *cobra.Command, args []string) error {
 	}
 	if flag := cmd.Flag("output"); flag != nil && flag.Changed && flag.Value.String() != "text" {
 		return fmt.Errorf("--output %q is not supported by bundle lint; use text: %w", flag.Value.String(), ErrInvalidArgument)
-	}
-	for _, name := range []string{"concurrency", "uds-cache", "tmp-dir", "plain-http", "skip-tls-verify", "prompt"} {
-		if flag := cmd.Flag(name); flag != nil && flag.Changed {
-			return fmt.Errorf("--%s is not supported by bundle lint: %w", name, ErrInvalidArgument)
-		}
 	}
 	return nil
 }

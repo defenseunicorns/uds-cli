@@ -56,8 +56,16 @@ func TestLintCommandChecksTemplateSyntaxWithoutEvaluation(t *testing.T) {
 		assert.Equal(t, "No issues found.\n", output)
 	}
 
+	output, err := lintCLI(t,
+		"--prompt", "bundle", "lint", root, "--architecture", "amd64",
+		"--concurrency", "2", "--uds-cache", t.TempDir(), "--tmp-dir", t.TempDir(),
+		"--plain-http", "--skip-tls-verify",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "No issues found.\n", output)
+
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{"), 0o600))
-	output, err := lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64")
+	output, err = lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.Contains(t, output, "invalid values template syntax")
 }
@@ -181,12 +189,6 @@ func TestLintCommandRejectsUnsupportedFlagsAndArguments(t *testing.T) {
 		{"bundle", "lint", root, "--set", "secret-without-equals"},
 		{"bundle", "lint", root, "-o", "json"},
 		{"bundle", "lint", root, "-o", "yaml"},
-		{"bundle", "--concurrency", "10", "lint", root},
-		{"bundle", "lint", root, "--uds-cache", t.TempDir()},
-		{"bundle", "lint", root, "--tmp-dir", t.TempDir()},
-		{"bundle", "lint", root, "--plain-http"},
-		{"bundle", "lint", root, "--skip-tls-verify"},
-		{"--prompt", "bundle", "lint", root},
 		{"bundle", "lint", root, "--check"},
 		{"bundle", "lint", root, "--strict"},
 	} {
