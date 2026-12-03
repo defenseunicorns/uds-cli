@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/defenseunicorns/uds-cli/internal/filesystem"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	bundle "github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/hashicorp/hcl/v2"
@@ -23,7 +24,7 @@ import (
 
 func TestParseBundleFileReportsDiagnosticPosition(t *testing.T) {
 	parser := NewHCLParser("", iostreams.IOStreams{})
-	_, err := parser.parseBundleContent(t.Context(), []byte("not valid HCL {"), "bundle.uds.hcl", "")
+	_, _, err := parser.parseBundleContent(t.Context(), []byte("not valid HCL {"), "bundle.uds.hcl", "")
 
 	require.ErrorIs(t, err, ErrParseHCL)
 	var diag *HCLDiagnosticError
@@ -829,6 +830,20 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestParseDefaultsMixedInvalidContentPreservesDiagnostic(t *testing.T) {
+	path := writeTempHCL(t, "options {}\nunknown = true")
+
+	_, _, err := ParseDefaults(t.Context(), path)
+	assert.ErrorIs(t, err, ErrInvalidDefaults)
+	assert.ErrorContains(t, err, path)
+	assert.ErrorContains(t, err, `"options"`)
+	assert.ErrorContains(t, err, `"unknown"`)
+	var diagnostic *HCLDiagnosticError
+	require.ErrorAs(t, err, &diagnostic)
+	assert.Equal(t, 1, diagnostic.Line)
+	assert.Equal(t, 1, diagnostic.Column)
+}
+
 func TestParseBundleConfig(t *testing.T) {
 	specCompliantPath := filepath.Join("..", "..", "tests", "test_data",
 		"bundles", "spec-compliant", "config.uds.hcl")
@@ -1277,6 +1292,69 @@ variables = {
 	nested, ok := cfg.Variables["nested"].(Variables)
 	require.True(t, ok)
 	assert.Equal(t, "value: from file", nested["rendered"])
+}
+
+func TestFileScopedLocals(t *testing.T) {
+	ctx, scope := redact.WithScope(t.Context())
+	dir := t.TempDir()
+	write := func(name, contents string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(contents), filesystem.PrivateFileMode))
+		return path
+	}
+	const locals = `
+locals { endpoint = "${local.environment}-${local.token}" }
+locals {
+  environment = "production"
+  token = sensitive(file(local.filename))
+  filename = "token.txt"
+}
+`
+	const want = "production-private"
+	parser := NewHCLParser("uds-test-arch", iostreams.IOStreams{})
+	write("token.txt", "private")
+
+	bundle, err := parser.ParseBundleFile(ctx, write(BundleFileName, locals+`
+locals { architecture = sys.arch }
+uds { bundle_api_version = "uds.dev/v1alpha1" }
+metadata { name = "${local.endpoint}-${local.architecture}" }
+package "example" { source = "oci://example.com/package:v1" }
+`))
+	require.NoError(t, err)
+	assert.Equal(t, want+"-uds-test-arch", bundle.Metadata.Name)
+
+	const variables = "variables = { endpoint = local.endpoint }"
+	config, err := parser.ParseBundleConfig(ctx, write("config.uds.hcl", locals+variables+"\noptions { tmp_dir = local.endpoint }"))
+	require.NoError(t, err)
+	assert.Equal(t, want, config.Options.TmpDir)
+	assert.True(t, config.SensitiveOptions["tmp_dir"])
+	assert.Equal(t, want, config.Variables["endpoint"])
+	assert.True(t, config.SensitiveVariables["endpoint"])
+
+	path := write(BundleDefaultsFileName, locals+variables)
+	vars, marks, err := ParseDefaults(ctx, path)
+	require.NoError(t, err)
+	assert.Equal(t, config.Variables, vars)
+	assert.Equal(t, config.SensitiveVariables, marks)
+	materialized, err := MaterializeDefaultsFile(ctx, path)
+	require.NoError(t, err)
+	vars, marks, err = ParseDefaultsBytes(ctx, materialized)
+	require.NoError(t, err)
+	assert.Equal(t, config.Variables, vars)
+	assert.Equal(t, config.SensitiveVariables, marks)
+	assert.Equal(t, "***", scope.Replace(want))
+
+	_, err = parser.ParseBundleConfig(ctx, write("other.uds.hcl", "locals { token = local.endpoint }"))
+	var undefined *UndefinedLocalDependencyError
+	require.ErrorAs(t, err, &undefined)
+	_, err = parser.ParseBundleConfig(ctx, write("sys-config.uds.hcl", "locals { architecture = sys.arch }"))
+	require.Error(t, err)
+	_, _, err = ParseDefaultsBytes(ctx, []byte("locals { token = local.token }"))
+	var cycle *CyclicLocalDependencyError
+	require.ErrorAs(t, err, &cycle)
+	_, _, err = ParseDefaultsBytes(ctx, []byte("locals { architecture = sys.arch }"))
+	require.Error(t, err)
 }
 
 func TestParseBundleConfig_FileFunctionErrors(t *testing.T) {

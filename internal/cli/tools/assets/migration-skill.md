@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 178e2ca3b3766a12830ae4fc834fcfbfd566cf462421f373dc2f865e2d257ddb -->
+<!-- Source SHA256: 4a2ddb729d6d77b3e72c1030c942322d6010653e48b1b812ab69b99c850977ea -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -612,6 +612,7 @@ The file supports these top-level attributes and blocks.
 | --- | --- | ---: | --- | --- |
 | `options` | block | No | Operation defaults | Configure CLI operation options. |
 | `signature_verification` | block | No | No policy | Configure trust for bundle artifact signatures. |
+| `locals` | block | No | Omitted | Define reusable expressions within this file. |
 | `variables` | object | No | Omitted | Supply deploy-time values to the bundle. |
 
 Minimal example:
@@ -655,15 +656,25 @@ For example, `uds_cache = sensitive(file("cache-path.txt"))` reads a cache path 
 > [!WARNING]
 > `skip_architecture_check` disables architecture compatibility validation. It does not modify package images or verify that they can run in the eventual target environment. Before using it, independently verify that the package architecture is appropriate for the deployment workflow.
 
-Example:
+Use `local.<name>` to share values between options and variables. Locals resolve in dependency order across all `locals` blocks in the file.
 
 ```hcl title="config.uds.hcl"
+locals {
+  target = "arm64"
+}
+
 options {
-  log_level       = "debug"
-  architecture    = "amd64"
-  concurrency     = 5
+  log_level    = "debug"
+  architecture = local.target
+  concurrency  = 5
+}
+
+variables = {
+  image_tag = "app-${local.target}"
 }
 ```
+
+Passing `--architecture amd64` overrides the deployment target. The image tag still evaluates to `app-arm64`. Bundle definitions read the effective architecture through `sys.arch`.
 
 The `tmp_dir` directory must already exist before running the command.
 
@@ -836,7 +847,7 @@ CLI_FEATURES=NextMode=true uds bundle dev deploy ./my-bundle \
   --set 'database={ host = "db.example", port = 5432 }'
 ```
 
-`defaults.uds.hcl` has a narrower schema. It may contain only a top-level `variables` attribute and cannot contain `options` or `signature_verification` blocks. Options and bundle signature trust remain consumer settings in `config.uds.hcl`.
+`defaults.uds.hcl` may contain `locals` blocks and one top-level `variables` attribute. Its locals are file-scoped and cannot be referenced from `config.uds.hcl` or `bundle.uds.hcl`. It cannot contain `options` or `signature_verification` blocks. Options and bundle signature trust remain consumer settings in `config.uds.hcl`.
 
 The config file is evaluated when the command reads it. It is not embedded into a created artifact, so provide it again when a later deployment needs its options or variables.
 
