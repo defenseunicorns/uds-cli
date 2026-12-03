@@ -33,9 +33,8 @@ func NewLintCommand(streams iostreams.IOStreams) *cobra.Command {
 Accepts a directory containing bundle.uds.hcl or a direct definition path;
 defaults to the current directory. Nested bundles are not searched.
 Adjacent defaults.uds.hcl loads automatically; config loads only with --config.
-Lint always checks values-template syntax and executes templates by default,
-using an empty variables map when none are supplied.
-Use --skip-template-evaluation to check template syntax without executing it.
+Lint checks that referenced values files exist and contain valid template syntax,
+but does not execute templates or require deployment variables.
 Lint prints text output. Output-format, registry, cache, temporary-directory,
 concurrency, and prompt flags are rejected when supplied.`,
 		Args: cobra.MaximumNArgs(1),
@@ -49,8 +48,6 @@ concurrency, and prompt flags are rejected when supplied.`,
 			return o.Run(cmd.Context())
 		},
 	}
-	cmd.Flags().StringArrayVarP(&o.Variables, "set", "s", nil, "set a variable using key=value (repeatable)")
-	cmd.Flags().BoolVar(&o.SkipTemplateEvaluation, "skip-template-evaluation", false, "skip values-template execution, retaining syntax and other local checks")
 	return WithHCLDiagnostics(cmd, &o.IOStreams)
 }
 

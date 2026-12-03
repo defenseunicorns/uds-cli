@@ -44,83 +44,59 @@ func fixture(t *testing.T, extra string) string {
 	return root
 }
 
-func TestLintValuesTemplates(t *testing.T) {
+func TestLintValuesTemplateSyntaxWithoutEvaluation(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		template string
-		skip     bool
-		want     string
+		wantErr  bool
 	}{
 		{name: "plain values", template: "replicas: 2\n"},
-		{name: "variables context is not nil", template: "{{ if eq .vars nil }}{{ .vars.missing }}{{ end }}"},
-		{name: "missing variables fail by default", template: "hostname: {{ .vars.domain }}", want: "--skip-template-evaluation"},
-		{name: "skip execution", template: "hostname: {{ .vars.domain }}", skip: true},
-		{name: "skip still checks syntax", template: "hostname: {{", skip: true, want: "invalid values template syntax"},
-		{name: "syntax checked by default", template: "{{ if }}", want: "invalid values template syntax"},
+		{name: "missing deployment variable", template: "hostname: {{ .vars.domain }}"},
 		{name: "named helper", template: "{{ define \"values\" }}helper{{ end }}\nmessage: {{ template \"values\" }}"},
-		{name: "not YAML validation", template: "not: [yaml", skip: false},
+		{name: "not YAML validation", template: "not: [yaml"},
+		{name: "unclosed action", template: "hostname: {{", wantErr: true},
+		{name: "invalid action", template: "{{ if }}", wantErr: true},
 	} {
-		for _, withVariables := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/variables=%t", tt.name, withVariables), func(t *testing.T) {
-				root := fixture(t, `values_files = ["values.yaml"]`)
-				put(t, root, "values.yaml", tt.template)
-				opts := Options{SkipTemplateEvaluation: tt.skip}
-				if withVariables {
-					opts.Variables = []string{"unused=true"}
-				}
-				diagnostics, err := Lint(t.Context(), root, opts)
-				require.NoError(t, err)
-				if tt.want == "" {
-					assert.Empty(t, diagnostics)
-					return
-				}
-				require.Len(t, diagnostics, 1)
-				assert.Equal(t, filepath.Join(root, "values.yaml"), diagnostics[0].Path)
-				assert.Equal(t, 1, diagnostics[0].Line)
-				assert.Contains(t, diagnostics[0].Message, tt.want)
-				assert.Contains(t, diagnostics[0].Message, `package "app"`)
-			})
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			root := fixture(t, `values_files = ["values.yaml"]`)
+			put(t, root, "values.yaml", tt.template)
+			diagnostics, err := Lint(t.Context(), root, Options{})
+			require.NoError(t, err)
+			if !tt.wantErr {
+				assert.Empty(t, diagnostics)
+				return
+			}
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, filepath.Join(root, "values.yaml"), diagnostics[0].Path)
+			assert.Equal(t, 1, diagnostics[0].Line)
+			assert.Contains(t, diagnostics[0].Message, "invalid values template syntax")
+			assert.Contains(t, diagnostics[0].Message, `package "app"`)
+		})
 	}
 }
 
-func TestLintTemplateExecutionPosition(t *testing.T) {
+func TestLintParsesDefaultsAndOnlyExplicitConfig(t *testing.T) {
 	root := fixture(t, `values_files = ["values.yaml"]`)
-	put(t, root, "values.yaml", "key: value\nmessage: é{{ .vars.missing }}")
-	diagnostics, err := Lint(t.Context(), root, Options{Variables: []string{"unused=true"}})
-	require.NoError(t, err)
-	require.Len(t, diagnostics, 1)
-	assert.Equal(t, 2, diagnostics[0].Line)
-	assert.Equal(t, 19, diagnostics[0].Column)
-}
-
-func TestLintUsesDefaultsAndExplicitConfig(t *testing.T) {
-	root := fixture(t, `values_files = ["values.yaml"]`)
-	put(t, root, "defaults.uds.hcl", `variables = { domain = "default", nested = { retained = "yes", changed = "default" } }`)
+	defaults := put(t, root, "defaults.uds.hcl", `variables = {`)
 	put(t, root, "config.uds.hcl", `this is deliberately not valid config`)
-	put(t, root, "values.yaml", `{{ if ne .vars.domain "default" }}{{ .vars.wrong }}{{ end }}{{ .vars.nested.retained }}`)
+	put(t, root, "values.yaml", `hostname: {{ .vars.domain }}`)
+
 	diagnostics, err := Lint(t.Context(), root, Options{})
+	require.NoError(t, err)
+	require.NotEmpty(t, diagnostics)
+	assert.Equal(t, defaults, diagnostics[0].Path)
+
+	put(t, root, "defaults.uds.hcl", `variables = { domain = "default" }`)
+	diagnostics, err = Lint(t.Context(), root, Options{})
 	require.NoError(t, err)
 	assert.Empty(t, diagnostics, "unselected adjacent config must be ignored")
 
 	configDir := t.TempDir()
-	put(t, configDir, "domain.txt", "config")
-	config := put(t, configDir, "dev.hcl", `variables = { domain = file("domain.txt"), nested = { changed = "config" } }`)
-	put(t, root, "values.yaml", `{{ if ne .vars.domain "config" }}{{ .vars.wrong }}{{ end }}{{ .vars.nested.retained }}`)
-	diagnostics, err = Lint(t.Context(), filepath.Join(root, "bundle.uds.hcl"), Options{ConfigPath: config})
+	config := put(t, configDir, "dev.hcl", `variables = { domain = file("missing.txt") }`)
+	diagnostics, err = Lint(t.Context(), root, Options{ConfigPath: config})
 	require.NoError(t, err)
-	assert.Empty(t, diagnostics)
-
-	put(t, root, "values.yaml", `{{ if ne .vars.domain "cli" }}{{ .vars.wrong }}{{ end }}{{ .vars.nested.retained }}`)
-	diagnostics, err = Lint(t.Context(), root, Options{ConfigPath: config, Variables: []string{"domain=cli"}})
-	require.NoError(t, err)
-	assert.Empty(t, diagnostics)
-
-	prod := put(t, configDir, "prod.hcl", `variables = { domain = "prod" }`)
-	diagnostics, err = Lint(t.Context(), root, Options{ConfigPath: prod})
-	require.NoError(t, err)
-	require.Len(t, diagnostics, 1, "separate environments must not share variables")
-	assert.Contains(t, diagnostics[0].Message, "evaluation failed")
+	require.NotEmpty(t, diagnostics)
+	assert.Equal(t, config, diagnostics[0].Path)
 }
 
 func TestLintArchitecturePrecedence(t *testing.T) {
@@ -136,20 +112,6 @@ func TestLintArchitecturePrecedence(t *testing.T) {
 	require.Len(t, diagnostics, 1)
 	assert.Equal(t, filepath.Join(root, "amd64.yaml"), diagnostics[0].Path)
 	assert.Contains(t, diagnostics[0].Message, "invalid values template syntax")
-}
-
-func TestLintAppliesSetBeforeMergingDefaults(t *testing.T) {
-	root := fixture(t, `values_files = ["values.yaml"]`)
-	put(t, root, "defaults.uds.hcl", `variables = { app = { port = 8080 } }`)
-	config := put(t, root, "config.uds.hcl", `variables = { app = "disabled" }`)
-	put(t, root, "values.yaml", "port: {{ .vars.app.port }}\nhost: {{ .vars.app.host }}\n")
-
-	diagnostics, err := Lint(t.Context(), root, Options{
-		ConfigPath: config,
-		Variables:  []string{`app={ host = "dev.example.test" }`},
-	})
-	require.NoError(t, err)
-	assert.Empty(t, diagnostics)
 }
 
 func TestLintPreservesConfigArchitectureWhenVariablesAreInvalid(t *testing.T) {
@@ -190,7 +152,7 @@ func TestLintChecksBundleSyntaxWhenConfigArchitectureIsUnknown(t *testing.T) {
 	assert.Contains(t, diagnostics, Diagnostic{Path: bundlePath, Line: 1, Column: 15, Message: "Unclosed configuration block"})
 }
 
-func TestLintInvalidVariablesSuppressOnlyExecution(t *testing.T) {
+func TestLintReportsInvalidDefaultsAndTemplateSyntaxIndependently(t *testing.T) {
 	root := fixture(t, `values_files = ["missing-variable.yaml", "broken.yaml"]`)
 	put(t, root, "defaults.uds.hcl", `variables = {`)
 	put(t, root, "missing-variable.yaml", `{{ .vars.missing }}`)
@@ -231,7 +193,7 @@ func TestLintMissingFilesAndIndependentFailures(t *testing.T) {
 	put(t, root, "defaults.uds.hcl", "variables = {}")
 	put(t, root, "bad.yaml", `{{`)
 	put(t, root, "other.yaml", `{{`)
-	diagnostics, err := Lint(t.Context(), root, Options{SkipTemplateEvaluation: true})
+	diagnostics, err := Lint(t.Context(), root, Options{})
 	require.NoError(t, err)
 	require.Len(t, diagnostics, 3)
 	assert.Equal(t, filepath.Join(root, "bad.yaml"), diagnostics[0].Path)
@@ -240,7 +202,7 @@ func TestLintMissingFilesAndIndependentFailures(t *testing.T) {
 	assert.Positive(t, diagnostics[1].Column)
 	assert.Contains(t, diagnostics[1].Message, "missing.yaml")
 	assert.Equal(t, filepath.Join(root, "other.yaml"), diagnostics[2].Path)
-	again, err := Lint(t.Context(), root, Options{SkipTemplateEvaluation: true})
+	again, err := Lint(t.Context(), root, Options{})
 	require.NoError(t, err)
 	assert.Equal(t, diagnostics, again)
 }
@@ -266,16 +228,17 @@ func TestLintTrustedExternalFiles(t *testing.T) {
 	workspace := t.TempDir()
 	root := filepath.Join(workspace, "bundle")
 	put(t, workspace, "name.txt", "external-name")
-	shared := put(t, workspace, "shared.yaml", `{{ .vars.missing }}`)
+	shared := put(t, workspace, "shared.yaml", `{{`)
 	put(t, root, "bundle.uds.hcl", strings.Replace(fmt.Sprintf(healthyBundle, `values_files = ["../shared.yaml"]`), `name = "lint-test"`, `name = file("../name.txt")`, 1))
 	link := filepath.Join(root, "linked.yaml")
 	require.NoError(t, os.Symlink(filepath.Join(workspace, "shared.yaml"), link))
-	diagnostics, err := Lint(t.Context(), root, Options{Variables: []string{"unused=true"}})
+	diagnostics, err := Lint(t.Context(), root, Options{})
 	require.NoError(t, err)
 	require.Len(t, diagnostics, 1)
 	assert.Equal(t, shared, diagnostics[0].Path)
+	put(t, workspace, "shared.yaml", `{{ .vars.domain }}`)
 	put(t, root, "bundle.uds.hcl", fmt.Sprintf(healthyBundle, `values_files = ["linked.yaml"]`))
-	diagnostics, err = Lint(t.Context(), root, Options{SkipTemplateEvaluation: true})
+	diagnostics, err = Lint(t.Context(), root, Options{})
 	require.NoError(t, err)
 	assert.Empty(t, diagnostics)
 }
@@ -370,56 +333,26 @@ func TestLintNoRecursionAndInputFailures(t *testing.T) {
 	assert.Nil(t, diagnostics)
 }
 
-func TestLintDoesNotLeakEvaluatedValues(t *testing.T) {
+func TestLintDoesNotLeakEvaluatedConfigValues(t *testing.T) {
 	secret := strings.Repeat("test-sensitive-value", 3)
-	root := fixture(t, `values_files = ["values.yaml"]`)
-	put(t, root, "values.yaml", `{{ call .vars.secret }}`)
-	put(t, root, "defaults.uds.hcl", `variables = { secret = "`+secret+`" }`)
-	diagnostics, err := Lint(t.Context(), root, Options{})
-	require.NoError(t, err)
-	require.NotEmpty(t, diagnostics)
-	assert.NotContains(t, fmt.Sprint(diagnostics), secret)
-
+	root := fixture(t, "")
 	config := put(t, root, "selected.hcl", `options { concurrency = file("secret.txt") }`)
 	put(t, root, "secret.txt", secret)
-	diagnostics, err = Lint(t.Context(), root, Options{ConfigPath: config})
+
+	diagnostics, err := Lint(t.Context(), root, Options{ConfigPath: config})
 	require.NoError(t, err)
 	require.NotEmpty(t, diagnostics)
 	assert.NotContains(t, fmt.Sprint(diagnostics), secret)
-	_, err = Lint(t.Context(), root, Options{Variables: []string{secret}})
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), secret)
 }
 
-func TestLintRedactsSensitiveInputs(t *testing.T) {
+func TestLintRedactsSensitivePaths(t *testing.T) {
 	for _, tt := range []struct {
-		name, values, defaults, config, architecture, hidden string
-		set                                                  []string
+		name, values, config, architecture, hidden string
 	}{
 		{
 			name:   "bundle expression",
 			values: `sensitive("bundle-secret.yaml")`,
 			hidden: "bundle-secret.yaml",
-		},
-		{
-			name:     "defaults mark survives set override",
-			values:   `"override-secret.yaml"`,
-			defaults: `variables = { path = sensitive("default-secret.yaml") }`,
-			set:      []string{"path=override-secret.yaml"},
-			hidden:   "override-secret.yaml",
-		},
-		{
-			name:   "config mark survives set override",
-			values: `"override-secret.yaml"`,
-			config: `variables = { path = sensitive("config-secret.yaml") }`,
-			set:    []string{"path=override-secret.yaml"},
-			hidden: "override-secret.yaml",
-		},
-		{
-			name:   "sensitive set value",
-			values: `"set-secret.yaml"`,
-			set:    []string{`path=sensitive("set-secret.yaml")`},
-			hidden: "set-secret.yaml",
 		},
 		{
 			name:         "architecture mark survives flag override",
@@ -431,10 +364,7 @@ func TestLintRedactsSensitiveInputs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			root := fixture(t, "values_files = ["+tt.values+"]")
-			if tt.defaults != "" {
-				put(t, root, "defaults.uds.hcl", tt.defaults)
-			}
-			opts := Options{Variables: tt.set, Architecture: tt.architecture}
+			opts := Options{Architecture: tt.architecture}
 			if tt.config != "" {
 				opts.ConfigPath = put(t, root, "selected.hcl", tt.config)
 			}
@@ -446,17 +376,6 @@ func TestLintRedactsSensitiveInputs(t *testing.T) {
 			assert.Positive(t, diagnostics[0].Line)
 		})
 	}
-}
-
-func TestLintRedactsInvocationErrors(t *testing.T) {
-	root := fixture(t, "")
-	_, err := Lint(t.Context(), root, Options{
-		Variables:  []string{`token=sensitive("private-config-name")`},
-		ConfigPath: filepath.Join(root, "private-config-name.hcl"),
-	})
-	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.NotContains(t, err.Error(), "private-config-name")
-	assert.Contains(t, err.Error(), "***")
 }
 
 func TestDiagnosticUnicodePositions(t *testing.T) {

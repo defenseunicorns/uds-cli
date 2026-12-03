@@ -22,10 +22,8 @@ import (
 
 // Options selects the evaluation inputs for one bundle.
 type Options struct {
-	ConfigPath             string
-	Variables              []string
-	Architecture           string
-	SkipTemplateEvaluation bool
+	ConfigPath   string
+	Architecture string
 }
 
 // Diagnostic describes an error in a saved source file. Path is the path used
@@ -69,18 +67,7 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 		return nil, err
 	}
 
-	var set bundle.Variables
-	var setSensitive map[string]bool
-	if len(opts.Variables) > 0 {
-		set, setSensitive, err = bundle.ParseSetVariables(ctx, opts.Variables)
-		if err != nil {
-			return nil, fmt.Errorf("--set must contain valid key=value entries: %w", ErrInvalidInput)
-		}
-	}
-
 	root := filepath.Dir(filename)
-	var defaultVariables bundle.Variables
-	var defaultSensitive map[string]bool
 	defaultsPath := filepath.Join(root, bundle.BundleDefaultsFileName)
 	defaults, err := loadDocument(defaultsPath)
 	switch {
@@ -89,16 +76,13 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 	case err != nil:
 		diagnostics = append(diagnostics, Diagnostic{Path: defaultsPath, Message: "cannot read defaults file"})
 	default:
-		defaultVariables, defaultSensitive, err = bundle.ParseDefaultsFileContent(ctx, defaults.path, defaults.text)
-		if err != nil {
+		if _, _, err := bundle.ParseDefaultsFileContent(ctx, defaults.path, defaults.text); err != nil {
 			diagnostics = append(diagnostics, defaults.diagnostics(err, "invalid defaults variables")...)
 		}
 	}
 
 	arch := opts.Architecture
 	architectureKnown := true
-	var configVariables bundle.Variables
-	var configSensitive map[string]bool
 	if opts.ConfigPath != "" {
 		config, err := loadDocument(opts.ConfigPath)
 		if err != nil {
@@ -114,22 +98,8 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 		}
 		if err != nil {
 			diagnostics = append(diagnostics, config.diagnostics(err, "invalid config variables or options")...)
-		} else {
-			configVariables = cfg.Variables
-			configSensitive = cfg.SensitiveVariables
 		}
 	}
-
-	// Source deploy applies --set to the selected config before merging in
-	// bundle defaults. Deep merges with scalar overrides depend on that order.
-	variables := bundle.MergeVariables(defaultVariables, bundle.MergeVariables(configVariables, set))
-	if variables == nil {
-		variables = make(bundle.Variables)
-	}
-	sensitive := bundle.MergeSensitiveVariables(defaultSensitive, bundle.MergeSensitiveVariables(configSensitive, setSensitive))
-	scope.Add(variables.SensitiveValues(sensitive)...)
-	// Invalid variable inputs suppress execution, but syntax is always checked.
-	executeTemplates := len(diagnostics) == 0 && !opts.SkipTemplateEvaluation
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -162,7 +132,7 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 					diagnostics = append(diagnostics, d)
 					continue
 				}
-				if d := values.checkTemplate(variables, executeTemplates); d != nil {
+				if d := values.templateSyntaxDiagnostic(); d != nil {
 					d.Message = fmt.Sprintf("package %q: %s", pkg.Name, d.Message)
 					diagnostics = append(diagnostics, *d)
 				}

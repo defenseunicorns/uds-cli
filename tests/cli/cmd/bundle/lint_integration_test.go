@@ -42,30 +42,18 @@ func lintCLI(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func TestLintCommandEvaluationAndOptOut(t *testing.T) {
+func TestLintCommandChecksTemplateSyntaxWithoutEvaluation(t *testing.T) {
 	root := lintSource(t)
-	require.NoError(t, os.Remove(filepath.Join(root, "defaults.uds.hcl")))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{ .vars.domain }}\n"), 0o600))
+
 	output, err := lintCLI(t, "bundle", "lint", root, "--architecture", "amd64")
-	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
-	assert.Contains(t, output, "amd64.yaml:1:")
-	assert.Contains(t, output, "--skip-template-evaluation")
-
-	output, err = lintCLI(t, "bundle", "lint", root, "-a", "amd64", "--skip-template-evaluation")
-	require.NoError(t, err)
-	assert.Equal(t, "No issues found.\n", output)
-
-	output, err = lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64", "-s", "domain=ci.example.test")
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
 
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{"), 0o600))
-	for _, flags := range [][]string{nil, {"--skip-template-evaluation"}} {
-		args := append([]string{"bundle", "lint", root, "-a", "amd64"}, flags...)
-		output, err := lintCLI(t, args...)
-		require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
-		assert.Contains(t, output, "invalid values template syntax")
-	}
+	output, err = lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64")
+	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
+	assert.Contains(t, output, "invalid values template syntax")
 }
 
 func TestLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {
@@ -85,8 +73,9 @@ func TestLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {
 	_, err = lintCLI(t, "bundle", "lint", root, "--config", "dev.hcl", "-a", "arm64")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed, "explicit architecture overrides config")
 
-	_, err = lintCLI(t, "bundle", "lint", root, "-a", "amd64")
-	require.ErrorIs(t, err, bundlecmd.ErrLintFailed, "adjacent config is ignored, so domain is missing")
+	output, err = lintCLI(t, "bundle", "lint", root, "-a", "amd64")
+	require.NoError(t, err, "adjacent config is ignored and templates are not evaluated")
+	assert.Equal(t, "No issues found.\n", output)
 }
 
 func TestLintCommandDefaultsToCurrentDirectoryAndDoesNotRecurse(t *testing.T) {
@@ -165,9 +154,12 @@ func TestLintCommandMatchesDeploymentConfigPathRules(t *testing.T) {
 	assert.Contains(t, output, "deployment cancelled")
 }
 
-func TestLintCommandMasksSensitiveValues(t *testing.T) {
+func TestLintCommandMasksSensitiveArchitecture(t *testing.T) {
 	root := lintSource(t)
-	output, err := lintCLI(t, "bundle", "lint", root, "-a", "private-architecture", "-s", `token=sensitive("private-architecture")`)
+	config := filepath.Join(root, "selected.hcl")
+	require.NoError(t, os.WriteFile(config, []byte(`options { architecture = sensitive("config-architecture") }`), 0o600))
+
+	output, err := lintCLI(t, "bundle", "lint", root, "-a", "private-architecture", "--config", config)
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.NotContains(t, output, "private-architecture")
 	assert.Contains(t, output, "***.yaml")

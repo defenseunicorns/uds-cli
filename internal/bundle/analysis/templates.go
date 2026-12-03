@@ -5,7 +5,6 @@ package analysis
 
 import (
 	"bytes"
-	"io"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -17,20 +16,15 @@ import (
 
 var templatePosition = regexp.MustCompile(`^:(\d+)(?::(\d+))?:`)
 
-func (d document) checkTemplate(variables bundle.Variables, execute bool) *Diagnostic {
+func (d document) templateSyntaxDiagnostic() *Diagnostic {
 	name := filepath.Base(d.path)
-	tmpl, err := bundle.ParseValuesTemplate(name, string(d.text))
-	message := "invalid values template syntax"
-	if err == nil && execute {
-		err = tmpl.Execute(io.Discard, map[string]any{"vars": variables})
-		message = "values template evaluation failed; supply required variables through defaults, --config, or --set, or use --skip-template-evaluation"
-	}
+	_, err := bundle.ParseValuesTemplate(name, string(d.text))
 	if err == nil {
 		return nil
 	}
-	result := Diagnostic{Path: d.path, Message: message}
-	// Go templates expose positions in error text, which may also contain
-	// evaluated secrets. Extract only coordinates, never publish the raw error.
+	result := Diagnostic{Path: d.path, Message: "invalid values template syntax"}
+	// Go templates expose positions in error text. Extract only coordinates so
+	// diagnostics remain stable and never include source content.
 	match := templatePosition.FindStringSubmatch(strings.TrimPrefix(err.Error(), "template: "+name))
 	if match == nil {
 		return &result
