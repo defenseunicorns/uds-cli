@@ -834,10 +834,12 @@ func TestResolve_CLIOverridesHCL(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "config.uds.hcl")
 	require.NoError(t, os.WriteFile(configPath, []byte(`
+locals { target = "arm64" }
 options {
-  architecture = "arm64"
+  architecture = local.target
   concurrency  = 5
 }
+variables = { target = local.target }
 `), 0o600))
 
 	cmd := &cobra.Command{}
@@ -851,6 +853,7 @@ options {
 
 	assert.Equal(t, "s390x", resolved.Options.Architecture, "CLI should override HCL")
 	assert.Equal(t, 5, resolved.Options.Concurrency, "non-overridden HCL value should persist")
+	assert.Equal(t, "arm64", resolved.Variables["target"], "locals should remain file-defined")
 }
 
 func TestResolve_InvalidConfigPath(t *testing.T) {

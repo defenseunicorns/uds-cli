@@ -39,7 +39,7 @@ Use `bundle reconfigure` to replace environment defaults without rebuilding pack
    }
    ```
 
-    A `defaults.uds.hcl` file supports only the `variables` attribute. Use `config.uds.hcl` with `--config` for deploy-time options such as architecture or log level.
+    A `defaults.uds.hcl` file supports file-scoped `locals` blocks and the `variables` attribute. Use `config.uds.hcl` with `--config` for deploy-time options such as architecture or log level.
 
 2. **Reconfigure a local artifact**
 
@@ -112,7 +112,7 @@ The output filename includes the configured suffix. Use the path printed by `bun
 
 **Symptom:** The command reports an unsupported block or attribute in the replacement defaults file.
 
-**Solution:** Keep the file to a `variables` attribute. Put deploy-time options in `config.uds.hcl` and pass it with `--config` during deployment.
+**Solution:** Keep file-scoped `locals` blocks and the `variables` attribute in `defaults.uds.hcl`. Move deploy-time options to `config.uds.hcl` and pass it with `--config` during deployment.
 
 ## Related documentation
 
