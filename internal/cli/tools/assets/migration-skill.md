@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 4a2ddb729d6d77b3e72c1030c942322d6010653e48b1b812ab69b99c850977ea -->
+<!-- Source SHA256: 0823571cec26832147cb52514c6e7c8156594eaa6759ffcf682aa965f57207ef -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -673,8 +673,6 @@ variables = {
   image_tag = "app-${local.target}"
 }
 ```
-
-Passing `--architecture amd64` overrides the deployment target. The image tag still evaluates to `app-arm64`. Bundle definitions read the effective architecture through `sys.arch`.
 
 The `tmp_dir` directory must already exist before running the command.
 
