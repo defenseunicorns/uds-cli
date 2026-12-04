@@ -279,6 +279,7 @@ func TestLintSourceAndDomainErrors(t *testing.T) {
 		{"undefined local", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = local.missing`, 1), "Unsupported attribute"},
 		{"cyclic locals", fmt.Sprintf(healthyBundle, "") + "\nlocals {\n first = local.second\n second = local.first\n}\n", "cyclic local dependency"},
 		{"invalid dependency reference", fmt.Sprintf(healthyBundle, `depends_on = [other.app]`), "must start with 'package'"},
+		{"invalid dependency expression", fmt.Sprintf(healthyBundle, `depends_on = ["base"]`), "depends_on element must be a package reference (e.g., package.core_base)"},
 		{"invalid dependency list", fmt.Sprintf(healthyBundle, `depends_on = package.app`), "must be a list of package references"},
 		{"unknown dependency", fmt.Sprintf(healthyBundle, `depends_on = [package.missing]`), "unknown package"},
 		{"cycle", fmt.Sprintf(healthyBundle, `depends_on = [package.other]`) + "\npackage \"other\" {\n source = \"oci://invalid.example.test/other:1\"\n depends_on = [package.app]\n}\n", "cycle"},

@@ -84,6 +84,9 @@ func (d document) diagnostics(err error, fallback string) []Diagnostic {
 		if errors.Is(err, bundle.ErrInvalidPackageDependencies) {
 			message = "depends_on must be a list of package references: " + message
 		}
+		if errors.Is(err, bundle.ErrInvalidPackageReference) && message == "invalid HCL" {
+			message = "depends_on element must be a package reference (e.g., package.core_base)"
+		}
 		var pos *hcl.Pos
 		if diagnostic.Line > 0 {
 			pos = &hcl.Pos{Byte: diagnostic.Byte}
