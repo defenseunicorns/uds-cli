@@ -874,7 +874,7 @@ These settings apply to the following bundle commands.
 
 ## Included documentation: docs/how-to-guides/next/create-a-bundle.mdx
 
-<!-- Source SHA256: 3a73f31394777f4b772712ad5d13b753af2f91dff45a60e9053e5e29404223f9 -->
+<!-- Source SHA256: 215d3faa7b172d790f54228dfd1ae3821d565e1ae953d2a77396b3c08559b938 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -884,6 +884,7 @@ Create a self-contained OCI artifact from a `bundle.uds.hcl` definition.
 
 - Define package sources and dependencies.
 - Add package values and bundle defaults.
+- Lint the bundle source.
 - Create a signed artifact or an unsigned local test artifact.
 
 ## Prerequisites
@@ -1001,7 +1002,20 @@ Create a self-contained OCI artifact from a `bundle.uds.hcl` definition.
 
     Use `file(path)` for UTF-8 text files. Paths resolve relative to the HCL file.
 
-3. **Create the artifact**
+3. **Lint the bundle source**
+
+   Check the bundle definition, adjacent defaults, package dependencies, and referenced values files before creating the artifact:
+
+   ```bash
+   CLI_FEATURES=NextMode=true uds bundle lint .
+   ```
+
+   Lint prints file diagnostics and returns a nonzero status when it finds errors.
+
+   > [!NOTE]
+   > Lint checks values files for valid Go-template syntax but does not execute the templates or require deploy-time variables to be defined.
+
+4. **Create the artifact**
 
    Create a signed artifact using a local Cosign key:
 
