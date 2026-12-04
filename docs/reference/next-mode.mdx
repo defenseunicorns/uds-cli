@@ -195,6 +195,7 @@ Use these commands to create, inspect, transfer, deploy, and manage Next-mode bu
 | Command | Description |
 | --- | --- |
 | `uds bundle create [directory]` | Create a bundle artifact from a directory containing `bundle.uds.hcl`. |
+| `uds bundle lint [bundle-definition]` | Check bundle source files without building or deploying the bundle. Defaults to the current directory. |
 | `uds bundle inspect <bundle-reference>` | Display metadata and packages from a local `.tar.zst` or OCI bundle artifact. |
 | `uds bundle push <bundle-tarball> <oci-reference>` | Push a bundle artifact to an OCI registry. |
 | `uds bundle pull <ref>` | Pull a bundle artifact from an OCI registry. |

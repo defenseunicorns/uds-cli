@@ -25,6 +25,29 @@ func parseExpressionTestHCL(t *testing.T, src string) *hcl.File {
 	return hclFile
 }
 
+func TestDecodePackageDependsOnReportsPositionedErrors(t *testing.T) {
+	for _, tt := range []struct{ name, expression, message string }{
+		{"wrong root", "other.app", "invalid depends_on reference: must start with 'package'"},
+		{"too many steps", "package.app.extra", "invalid depends_on reference: expected package.<name>"},
+		{"indexed name", `package["app"]`, "invalid depends_on reference: expected package.<name>"},
+		{"missing name", "package", "invalid depends_on reference: expected package.<name>"},
+		{"string literal", `"app"`, "invalid HCL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := parseExpressionTestHCL(t, "# Dependencies\ndepends_on = ["+tt.expression+"]\n")
+			_, err := decodePackageDependsOn(file.Body)
+
+			require.ErrorIs(t, err, ErrInvalidPackageReference)
+			var diagnostic *HCLDiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			assert.Equal(t, 2, diagnostic.Line)
+			assert.Equal(t, 15, diagnostic.Column)
+			assert.Equal(t, len("# Dependencies\ndepends_on = ["), diagnostic.Byte)
+			assert.Equal(t, tt.message, diagnostic.Message())
+		})
+	}
+}
+
 func TestExtractLocalsMultipleLocalsBlocks(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("from a"), filesystem.PrivateFileMode))
