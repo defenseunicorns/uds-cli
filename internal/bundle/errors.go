@@ -69,6 +69,19 @@ func (e EmptyParameterError) Error() string {
 	return fmt.Sprintf("%s must not be empty", e.Name)
 }
 
+// Keep only the safe category, never the conversion error's evaluated keys.
+// The normal parser exposes only ErrConvertVariables through errors.Is.
+type variableConversionError struct {
+	source string
+	cause  error
+}
+
+func (e *variableConversionError) Error() string {
+	return fmt.Sprintf("%s from %q", ErrConvertVariables, e.source)
+}
+
+func (e *variableConversionError) Unwrap() error { return ErrConvertVariables }
+
 // LocalsBlockError is a generic error when unable to parse the locals blocks
 type LocalsBlockError struct {
 	Diagnostic *HCLDiagnosticError

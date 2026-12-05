@@ -29,6 +29,8 @@ const (
 	UDSCacheDirName = ".uds-cache"
 	// MaxConcurrency is the upper bound for parallel package deploys within a level.
 	MaxConcurrency = 25
+
+	configVariablesName = "variables"
 )
 
 // Variables contains user-defined configuration values. Nested objects are
@@ -106,17 +108,18 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 	if filePath == "" {
 		return nil, EmptyParameterError{Name: "filePath"}
 	}
-	src, err := os.ReadFile(filePath)
+	hclFile, err := readBundleConfig(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
-	}
-
-	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
-	if hclDiagnostics.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
+		return nil, err
 	}
 	scope := redact.FromContext(ctx)
 	evalContext := &hcl.EvalContext{Functions: hclFunctions(filepath.Dir(filePath), scope)}
+	return decodeBundleConfig(hclFile, evalContext, filePath, scope)
+}
+
+// decodeBundleConfig decodes both structured fields and free-form variables.
+// During render the file body supplies static expressions for evaluated values.
+func decodeBundleConfig(hclFile *hcl.File, evalContext *hcl.EvalContext, filePath string, scope *redact.Scope) (*UDSBundleConfig, error) {
 	cfg := &UDSBundleConfig{}
 	diags := decodeStructured(hclFile, evalContext, cfg, scope, func(block, name string) {
 		if block == "options" {
@@ -143,6 +146,18 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 	return cfg, nil
 }
 
+func readBundleConfig(path string) (*hcl.File, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, path, err)
+	}
+	file, diags := hclsyntax.ParseConfig(src, path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, path, NewHCLDiagnosticError(diags))
+	}
+	return file, nil
+}
+
 // SensitiveValues returns the resolved text of marked options using their HCL field names.
 func (o ConfigOptions) SensitiveValues(names map[string]bool) []string {
 	if len(names) == 0 {
@@ -165,18 +180,13 @@ func (o ConfigOptions) SensitiveValues(names map[string]bool) []string {
 // remaining HCL body. Variables are free-form (arbitrary nesting of scalars and objects),
 // so they can't be decoded via struct tags and must be manually converted from cty.Value.
 func extractVariablesFromRemain(body hcl.Body, evalContext *hcl.EvalContext, source string, scope *redact.Scope) (Variables, map[string]bool, error) {
-	schema := &hcl.BodySchema{
-		Attributes: []hcl.AttributeSchema{
-			{Name: "variables", Required: false},
-		},
-	}
-
+	schema := &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: configVariablesName}}}
 	content, _, diags := body.PartialContent(schema)
 	if diags.HasErrors() {
 		return nil, nil, fmt.Errorf("%w from %q: %w", ErrReadVariables, source, NewHCLDiagnosticError(diags))
 	}
 
-	attr, ok := content.Attributes["variables"]
+	attr, ok := content.Attributes[configVariablesName]
 	if !ok {
 		return nil, nil, nil
 	}
@@ -198,7 +208,11 @@ func decodeVariables(val cty.Value, source string, scope *redact.Scope) (Variabl
 
 	goVal, err := ctyValueToGo(val)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w from %q", ErrConvertVariables, source)
+		cause := ErrInvalidVariables
+		if errors.Is(err, ErrUnsupportedVariableType) {
+			cause = ErrUnsupportedVariableType
+		}
+		return nil, nil, &variableConversionError{source: source, cause: cause}
 	}
 
 	m, ok := goVal.(Variables)
