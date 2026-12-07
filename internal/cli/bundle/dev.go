@@ -12,12 +12,13 @@ import (
 func NewDevCommand(streams iostreams.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dev",
-		Short: "Develop UDS bundles from a bundle definition",
-		Long:  "Develop UDS bundles directly from a bundle definition (bundle.uds.hcl) without creating a bundle artifact",
+		Short: "Develop UDS bundles and render bundle configuration",
+		Long:  "Develop UDS bundles directly from a bundle definition (bundle.uds.hcl) without creating a bundle artifact, or render a consumer configuration (config.uds.hcl) into static HCL.",
 	}
 
 	cmd.AddCommand(NewDevDeployCommand(streams))
 	cmd.AddCommand(NewDevRemoveCommand(streams))
+	cmd.AddCommand(NewConfigCommand(streams))
 
 	return cmd
 }

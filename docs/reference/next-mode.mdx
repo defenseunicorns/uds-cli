@@ -205,6 +205,7 @@ Use these commands to create, inspect, transfer, deploy, and manage Next-mode bu
 | `uds bundle sign <bundle-artifact>` | Sign a created bundle artifact. |
 | `uds bundle verify <bundle-artifact>` | Verify a created bundle artifact signature. |
 | `uds bundle reconfigure <source> --defaults <defaults-file>` | Reconfigure bundle defaults from a local artifact or OCI reference and produce a derivative artifact. |
+| `uds bundle dev config render <config.uds.hcl>` | Evaluate a consumer configuration into static HCL. See the [config reference](/cli/reference/next/config-uds-hcl/#render-a-static-configuration) for output and safety behavior. |
 | `uds tools clear-cache` | Clear Next bundle OCI cache content. |
 
 ### Global bundle flags
@@ -222,6 +223,8 @@ These flags apply to all `uds bundle` subcommands:
 | `--concurrency` | `10` | Degree of parallelism for concurrent operations. For deploy, applies within a dependency level. |
 | `--config` | none | Path to `config.uds.hcl` for deploy-time variables and options. |
 | `--prompt` | `false` | Enable interactive confirmation before package deployment or removal begins. |
+
+`bundle dev config render` is an exception: it rejects `--output` (`-o`) and always emits HCL. Use `--output-file` to write it to a file.
 
 > [!NOTE]
 > `--plain-http` does not force HTTP. It allows HTTP only after confirming a registry does not support HTTPS.

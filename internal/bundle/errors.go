@@ -39,6 +39,7 @@ var (
 	ErrReadConfigFile             = errors.New("cannot read config file")
 	ErrParseConfig                = errors.New("failed to parse config HCL")
 	ErrDecodeConfig               = errors.New("failed to decode config")
+	ErrSensitiveConfigOutput      = errors.New("config contains sensitive values")
 	ErrReadVariables              = errors.New("failed to read variables")
 	ErrEvaluateVariables          = errors.New("failed to evaluate variables")
 	ErrConvertVariables           = errors.New("failed to convert variables")
@@ -68,6 +69,19 @@ type EmptyParameterError struct{ Name string }
 func (e EmptyParameterError) Error() string {
 	return fmt.Sprintf("%s must not be empty", e.Name)
 }
+
+// Keep only the safe category, never the conversion error's evaluated keys.
+// The normal parser exposes only ErrConvertVariables through errors.Is.
+type variableConversionError struct {
+	source string
+	cause  error
+}
+
+func (e *variableConversionError) Error() string {
+	return fmt.Sprintf("%s from %q", ErrConvertVariables, e.source)
+}
+
+func (e *variableConversionError) Unwrap() error { return ErrConvertVariables }
 
 // LocalsBlockError is a generic error when unable to parse the locals blocks
 type LocalsBlockError struct {
