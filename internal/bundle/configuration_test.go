@@ -632,3 +632,19 @@ func TestSensitivityMarkSurvivesSerialization(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, flags)
 }
+
+func TestParseBundleConfigFileFunctionFollowsSymlinkBeforeDotDot(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "actual", "nested")
+	require.NoError(t, os.MkdirAll(nested, 0o700))
+	require.NoError(t, os.Symlink(filepath.Join("actual", "nested"), filepath.Join(root, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "actual", "level.txt"), []byte("info"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "level.txt"), []byte("invalid-level"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "actual", "config.uds.hcl"), []byte("options {\n  log_level = file(\"level.txt\")\n}\n"), 0o600))
+
+	// link/.. is actual/, not root: the OS resolves the symlink before the "..".
+	cfg, err := NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), root+"/link/../config.uds.hcl")
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Options)
+	assert.Equal(t, "info", cfg.Options.LogLevel)
+}
