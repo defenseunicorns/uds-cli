@@ -1047,7 +1047,7 @@ Replace `<ARCH>` with the target architecture, such as `amd64` or `arm64`.
 
 ## Included documentation: docs/how-to-guides/verify-keyless-package-signatures.mdx
 
-<!-- Source SHA256: 980f8a9581f2683b0a6b60d40427a960e38ef7d7c47f9d118a7a604bd17cc4d1 -->
+<!-- Source SHA256: d03411d118b46ea3754e764c8e3431eb9f0ce691934d38603b549d7aa1c90ca5 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -1109,7 +1109,7 @@ packages:
    packages:
      - name: init
        repository: ghcr.io/zarf-dev/packages/init
-       ref: v1.0.1
+       ref: v1.1.0
        keylessVerification:
          certificateIdentityRegexp: https://github\.com/zarf-dev/zarf/\.github/workflows/release\.yml@refs/tags/v\d+\.\d+\.\d+
          certificateOIDCIssuer: https://token.actions.githubusercontent.com

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.43.0](https://github.com/defenseunicorns/uds-cli/compare/v0.42.0...v0.43.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* **next:** Go clients constructing spec.UnsupportedBundleAPIVersionError with an unkeyed composite literal must name the Actual and Expected fields. Clients extracting HCL parse diagnostics with errors.As should use *bundle.HCLDiagnosticError and read Line and Column.
+
+### Features
+
+* **next:** support sensitive HCL expressions and typed diagnostics ([7837e87](https://github.com/defenseunicorns/uds-cli/commit/7837e8793dcfd412f7b626d37d4ddb1218e28bc0))
+* **next:** zarf init customization ([#1642](https://github.com/defenseunicorns/uds-cli/issues/1642)) ([ec9bf33](https://github.com/defenseunicorns/uds-cli/commit/ec9bf332ccfdfe9e328d32816b5924b8192cc5ab))
+* show package download progress during bundle creation ([#1648](https://github.com/defenseunicorns/uds-cli/issues/1648)) ([12571bf](https://github.com/defenseunicorns/uds-cli/commit/12571bfb4f96d16c540827419fe3b73b59541d8f))
+
+
+### Miscellaneous
+
+* **deps:** update application-deps ([#1628](https://github.com/defenseunicorns/uds-cli/issues/1628)) ([f2d0c60](https://github.com/defenseunicorns/uds-cli/commit/f2d0c6049c478aed4f0d1739e437f5b0f31842f5))
+* **deps:** update support-deps ([#1630](https://github.com/defenseunicorns/uds-cli/issues/1630)) ([f1e1cd9](https://github.com/defenseunicorns/uds-cli/commit/f1e1cd9f70be9c0bac3a5a302841547e089c5182))
+* **deps:** update zarf to v1.1.0 ([#1653](https://github.com/defenseunicorns/uds-cli/issues/1653)) ([fe92c02](https://github.com/defenseunicorns/uds-cli/commit/fe92c02eb70f1713b41650d16b7268f65c019559))
+
 ## [0.42.0](https://github.com/defenseunicorns/uds-cli/compare/v0.41.0...v0.42.0) (2026-11-18)
 
 
