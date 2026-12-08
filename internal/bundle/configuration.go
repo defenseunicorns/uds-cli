@@ -4,6 +4,7 @@
 package bundle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -127,7 +128,11 @@ func ParseBundleConfigFileContent(ctx context.Context, filePath string, src []by
 		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
 	}
 	scope := redact.FromContext(ctx)
-	evalContext := &hcl.EvalContext{Functions: hclFunctions(filepath.Dir(filePath), scope)}
+	funcs := hclFunctions(filepath.Dir(filePath), scope)
+	evalContext, err := fileContext(hclFile, funcs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w from %q: %w", ErrExtractLocals, filePath, err)
+	}
 	cfg := &UDSBundleConfig{}
 	diags := decodeStructured(hclFile, evalContext, cfg, scope, func(block, name string) {
 		if block == "options" {
@@ -371,8 +376,8 @@ func parseSetValue(raw string, evalContext *hcl.EvalContext) (any, bool, error) 
 }
 
 // ParseDefaults reads a defaults file from disk and validates it.
-// A valid defaults file contains at most one top-level attribute named "variables"
-// and no blocks. It returns the variables and their top-level sensitivity marks.
+// A valid defaults file contains an optional variables attribute and locals blocks.
+// It returns the variables and their top-level sensitivity marks.
 func ParseDefaults(ctx context.Context, path string) (Variables, map[string]bool, error) {
 	if path == "" {
 		return nil, nil, EmptyParameterError{Name: "path"}
@@ -381,7 +386,11 @@ func ParseDefaults(ctx context.Context, path string) (Variables, map[string]bool
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
-	return parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed.variables, parsed.sensitive, nil
 }
 
 // ParseDefaultsBytes returns defaults variables and their top-level sensitivity without enabling file-backed expressions.
@@ -389,47 +398,73 @@ func ParseDefaultsBytes(ctx context.Context, src []byte) (Variables, map[string]
 	if len(src) == 0 {
 		return nil, nil, EmptyParameterError{Name: "src"}
 	}
-	return parseDefaultsContent(src, BundleDefaultsFileName, "", redact.FromContext(ctx))
+	parsed, err := parseDefaultsContent(src, BundleDefaultsFileName, "", redact.FromContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed.variables, parsed.sensitive, nil
+}
+
+type parsedDefaults struct {
+	evaluatedFile
+	variables Variables
+	sensitive map[string]bool
 }
 
 // ParseDefaultsFileContent evaluates a saved defaults snapshot using its path
 // to resolve relative file() calls.
 func ParseDefaultsFileContent(ctx context.Context, path string, src []byte) (Variables, map[string]bool, error) {
-	return parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed.variables, parsed.sensitive, nil
 }
 
 // parseDefaultsContent decodes variables from defaults HCL content.
-func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope) (Variables, map[string]bool, error) {
+func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope) (*parsedDefaults, error) {
 	hclFile, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
-		return nil, nil, fmt.Errorf("%w %q: %w", ErrParseDefaults, path, NewHCLDiagnosticError(diags))
+		return nil, fmt.Errorf("%w %q: %w", ErrParseDefaults, path, NewHCLDiagnosticError(diags))
 	}
 	if baseDir == "" {
 		if err := rejectFileFunctionWithoutSourcePath(hclFile, "defaults.uds.hcl"); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-
-	// JustAttributes rejects any blocks (e.g. options {}).
-	attrs, diags := hclFile.Body.JustAttributes()
+	content, diags := hclFile.Body.Content(&hcl.BodySchema{
+		Attributes: []hcl.AttributeSchema{{Name: "variables"}},
+		Blocks:     []hcl.BlockHeaderSchema{{Type: "locals"}},
+	})
 	if diags.HasErrors() {
-		return nil, nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, NewHCLDiagnosticError(diags))
+		// Native HCL reports unknown attributes in map order. Present errors in source order.
+		slices.SortFunc(diags, func(a, b *hcl.Diagnostic) int {
+			return cmp.Compare(a.Subject.Start.Byte, b.Subject.Start.Byte)
+		})
+		var schemaErrors []error
+		for _, d := range diags {
+			diagnostic := NewHCLDiagnosticError(hcl.Diagnostics{d})
+			if d.Summary == "Unsupported argument" || d.Summary == "Unsupported block type" {
+				// These schema diagnostics describe names and suggestions, never expression values.
+				diagnostic.reason = d.Detail
+			}
+			schemaErrors = append(schemaErrors, diagnostic)
+		}
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, errors.Join(schemaErrors...))
 	}
 
-	// Only "variables" is allowed at the top level.
-	for name := range attrs {
-		if name != "variables" {
-			return nil, nil, fmt.Errorf("defaults file contains unexpected attribute %q; only \"variables\" is allowed: %w", name, ErrInvalidDefaults)
+	evalContext, err := fileContext(hclFile, hclFunctions(baseDir, scope), nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w from %q: %w", ErrExtractLocals, path, err)
+	}
+	parsed := &parsedDefaults{evaluatedFile: evaluatedFile{file: hclFile, context: evalContext}}
+	if attr := content.Attributes["variables"]; attr != nil {
+		parsed.variables, parsed.sensitive, err = evaluateVariables(attr.Expr, evalContext, path, scope)
+		if err != nil {
+			return nil, err
 		}
 	}
-
-	attr, ok := attrs["variables"]
-	if !ok {
-		return nil, nil, nil
-	}
-
-	evalContext := &hcl.EvalContext{Functions: hclFunctions(baseDir, scope)}
-	return evaluateVariables(attr.Expr, evalContext, path, scope)
+	return parsed, nil
 }
 
 // MergeVariables deep-merges variables from overrides into base, returning a new Variables map.
