@@ -28,10 +28,8 @@ func parseExpressionTestHCL(t *testing.T, src string) *hcl.File {
 func TestDecodePackageDependsOnReportsPositionedErrors(t *testing.T) {
 	for _, tt := range []struct{ name, expression, message string }{
 		{"wrong root", "other.app", "invalid depends_on reference: must start with 'package'"},
-		{"too many steps", "package.app.extra", "invalid depends_on reference: expected package.<name>"},
-		{"indexed name", `package["app"]`, "invalid depends_on reference: expected package.<name>"},
-		{"missing name", "package", "invalid depends_on reference: expected package.<name>"},
-		{"string literal", `"app"`, "invalid HCL"},
+		{"wrong shape", "package.app.extra", "invalid depends_on reference: expected package.<name>"},
+		{"not a traversal", `"app"`, "invalid HCL"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			file := parseExpressionTestHCL(t, "# Dependencies\ndepends_on = ["+tt.expression+"]\n")

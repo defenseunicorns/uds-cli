@@ -13,21 +13,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 )
 
-// Options selects the evaluation inputs for one bundle.
-type Options struct {
-	ConfigPath   string
-	Architecture string
-}
-
-// Diagnostic describes an error in a saved source file. Path is the path used
-// to read the file. Zero line/column values mean no exact position is available.
+// Diagnostic describes an error in a saved source file.
 type Diagnostic struct {
 	Path    string
 	Line    int
@@ -35,40 +27,23 @@ type Diagnostic struct {
 	Message string
 }
 
-// Lint checks one bundle definition, accepting its directory or the definition
-// path. Source errors are diagnostics; invocation and cancellation errors are
-// returned separately. It never prints results or writes files.
-func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnostic, err error) {
+// Lint checks one bundle definition, accepting its directory or definition path.
+func Lint(ctx context.Context, bundlePath, architecture string) ([]Diagnostic, error) {
 	scope := redact.FromContext(ctx)
 	if scope == nil {
 		ctx, scope = redact.WithScope(ctx)
 	}
-	defer func() {
-		err = scope.Error(err)
-		for i := range diagnostics {
-			diagnostics[i].Path = scope.Replace(diagnostics[i].Path)
-			diagnostics[i].Message = scope.Replace(diagnostics[i].Message)
-		}
-		slices.SortFunc(diagnostics, func(a, b Diagnostic) int {
-			return cmp.Or(
-				cmp.Compare(a.Path, b.Path),
-				cmp.Compare(a.Line, b.Line),
-				cmp.Compare(a.Column, b.Column),
-				cmp.Compare(a.Message, b.Message),
-			)
-		})
-		diagnostics = slices.Compact(diagnostics)
-	}()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, scope.Error(err)
 	}
-	filename, err := definitionPath(path)
+	filename, err := definitionPath(bundlePath)
 	if err != nil {
-		return nil, err
+		return nil, scope.Error(err)
 	}
+	var diagnostics []Diagnostic
 
-	root := filepath.Dir(filename)
-	defaultsPath := filepath.Join(root, bundle.BundleDefaultsFileName)
+	bundleDir := filepath.Dir(filename)
+	defaultsPath := filepath.Join(bundleDir, bundle.BundleDefaultsFileName)
 	defaults, err := loadDocument(defaultsPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -81,67 +56,55 @@ func Lint(ctx context.Context, path string, opts Options) (diagnostics []Diagnos
 		}
 	}
 
-	arch := opts.Architecture
-	architectureKnown := true
-	if opts.ConfigPath != "" {
-		config, err := loadDocument(opts.ConfigPath)
-		if err != nil {
-			return nil, fmt.Errorf("read selected config: %w", err)
-		}
-		cfg, err := bundle.ParseBundleConfigFileContent(ctx, config.path, config.text)
-		architectureKnown = arch != "" || cfg != nil
-		if arch == "" && cfg != nil && cfg.Options != nil {
-			arch = cfg.Options.Architecture
-		}
-		if cfg != nil && cfg.SensitiveOptions["architecture"] {
-			scope.Add(arch)
-		}
-		if err != nil {
-			diagnostics = append(diagnostics, config.diagnostics(err, "invalid config variables or options")...)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	doc, err := loadDocument(filename)
+	definition, err := loadDocument(filename)
 	if err != nil {
-		return nil, fmt.Errorf("read bundle definition: %w", err)
+		return nil, scope.Error(fmt.Errorf("read bundle definition: %w", err))
 	}
-	if !architectureKnown {
-		// A broken config may select a different architecture. Report bundle
-		// syntax errors without evaluating sys.arch against the host.
-		diagnostics = append(diagnostics, doc.syntaxDiagnostics()...)
-	} else if parsed, err := bundle.NewHCLParser(arch, iostreams.IOStreams{}).ParseBundleContent(ctx, doc.text, doc.path, root); err != nil {
-		diagnostics = append(diagnostics, doc.diagnostics(err, "cannot evaluate bundle definition")...)
+	if parsed, err := bundle.NewHCLParser(architecture, iostreams.IOStreams{}).ParseBundleContent(ctx, definition.text, definition.path, bundleDir); err != nil {
+		diagnostics = append(diagnostics, definition.diagnostics(err, "cannot evaluate bundle definition")...)
 	} else {
-		diagnostics = append(diagnostics, doc.validationDiagnostics(parsed.Validate())...)
+		diagnostics = append(diagnostics, definition.validationDiagnostics(parsed.Validate())...)
 		if _, err := bundle.BuildDependencyGraph(ctx, iostreams.IOStreams{}, parsed); errors.Is(err, bundle.ErrDependencyCycle) {
 			// Unknown references are already reported by domain validation.
-			diagnostics = append(diagnostics, Diagnostic{Path: doc.path, Message: "package dependencies contain a cycle"})
+			diagnostics = append(diagnostics, Diagnostic{Path: definition.path, Message: "package dependencies contain a cycle"})
 		}
-		valuesExpressions := sync.OnceValue(doc.valuesExpressions)
-		for pkgIndex, pkg := range parsed.Packages {
-			for index, path := range pkg.ValuesFiles {
+		for _, pkg := range parsed.Packages {
+			for _, valuesPath := range pkg.ValuesFiles {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return nil, scope.Error(err)
 				}
-				values, err := loadDocument(bundle.ResolveValuesFilePath(root, path))
+				values, err := loadDocument(bundle.ResolveValuesFilePath(bundleDir, valuesPath))
 				if err != nil {
-					d := doc.at(valuesPosition(valuesExpressions(), pkgIndex, index), fmt.Sprintf("package %q: cannot read referenced values file %q", pkg.Name, path))
-					diagnostics = append(diagnostics, d)
+					diagnostics = append(diagnostics, Diagnostic{
+						Path:    definition.path,
+						Message: fmt.Sprintf("package %q: cannot read referenced values file %q", pkg.Name, valuesPath),
+					})
 					continue
 				}
-				if d := values.templateSyntaxDiagnostic(); d != nil {
-					d.Message = fmt.Sprintf("package %q: %s", pkg.Name, d.Message)
-					diagnostics = append(diagnostics, *d)
+				if diagnostic := values.templateSyntaxDiagnostic(); diagnostic != nil {
+					diagnostic.Message = fmt.Sprintf("package %q: %s", pkg.Name, diagnostic.Message)
+					diagnostics = append(diagnostics, *diagnostic)
 				}
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, scope.Error(err)
 	}
+
+	for i := range diagnostics {
+		diagnostics[i].Path = scope.Replace(diagnostics[i].Path)
+		diagnostics[i].Message = scope.Replace(diagnostics[i].Message)
+	}
+	slices.SortFunc(diagnostics, func(a, b Diagnostic) int {
+		return cmp.Or(
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Column, b.Column),
+			cmp.Compare(a.Message, b.Message),
+		)
+	})
+	diagnostics = slices.Compact(diagnostics) // possible for duplicate errors when options are duplicated like optional_components
 
 	return diagnostics, nil
 }

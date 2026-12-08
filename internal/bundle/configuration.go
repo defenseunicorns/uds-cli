@@ -112,17 +112,6 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
 	}
-	cfg, err := ParseBundleConfigFileContent(ctx, filePath, src)
-	if err != nil {
-		return nil, err
-	}
-	return cfg, nil
-}
-
-// ParseBundleConfigFileContent evaluates a saved config snapshot using its
-// path to resolve relative file() calls. If only variables fail, it returns
-// the decoded config alongside the error.
-func ParseBundleConfigFileContent(ctx context.Context, filePath string, src []byte) (*UDSBundleConfig, error) {
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
 	if hclDiagnostics.HasErrors() {
 		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
@@ -150,7 +139,7 @@ func ParseBundleConfigFileContent(ctx context.Context, filePath string, src []by
 	if cfg.Remain != nil {
 		vars, sensitive, err := extractVariablesFromRemain(cfg.Remain, evalContext, filePath, scope)
 		if err != nil {
-			return cfg, err
+			return nil, err
 		}
 		cfg.Variables = vars
 		cfg.SensitiveVariables = sensitive

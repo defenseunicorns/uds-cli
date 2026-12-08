@@ -36,13 +36,14 @@ func loadDocument(path string) (document, error) {
 
 func (d document) at(pos *hcl.Pos, message string) Diagnostic {
 	result := Diagnostic{Path: d.path, Message: message}
-	if pos != nil {
-		offset := max(0, min(pos.Byte, len(d.text)))
-		prefix := string(d.text[:offset])
-		start := strings.LastIndexByte(prefix, '\n') + 1
-		result.Line = strings.Count(prefix, "\n") + 1
-		result.Column = utf8.RuneCountInString(prefix[start:]) + 1
+	if pos == nil {
+		return result
 	}
+	offset := max(0, min(pos.Byte, len(d.text)))
+	prefix := string(d.text[:offset])
+	lineStart := strings.LastIndexByte(prefix, '\n') + 1
+	result.Line = strings.Count(prefix, "\n") + 1
+	result.Column = utf8.RuneCountInString(prefix[lineStart:]) + 1
 	return result
 }
 
@@ -65,7 +66,7 @@ func (d document) syntaxDiagnostics() []Diagnostic {
 }
 
 func (d document) diagnostics(err error, fallback string) []Diagnostic {
-	if errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseConfig) || errors.Is(err, bundle.ErrParseDefaults) {
+	if errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseDefaults) {
 		return d.syntaxDiagnostics()
 	}
 	var duplicate *bundle.DuplicateLocalError
@@ -125,39 +126,4 @@ func (d document) validationDiagnostics(err error) []Diagnostic {
 		message = err.Error()
 	}
 	return []Diagnostic{d.at(nil, message)}
-}
-
-func (d document) valuesExpressions() []hcl.Expression {
-	file, _ := hclsyntax.ParseConfig(d.text, d.path, hcl.InitialPos)
-	if file == nil {
-		return nil
-	}
-	body, ok := file.Body.(*hclsyntax.Body)
-	if !ok {
-		return nil
-	}
-	var expressions []hcl.Expression
-	for _, block := range body.Blocks {
-		if block.Type != "package" {
-			continue
-		}
-		var expr hcl.Expression
-		if attr := block.Body.Attributes["values_files"]; attr != nil {
-			expr = attr.Expr
-		}
-		expressions = append(expressions, expr)
-	}
-	return expressions
-}
-
-func valuesPosition(expressions []hcl.Expression, pkgIndex, fileIndex int) *hcl.Pos {
-	if pkgIndex >= len(expressions) || expressions[pkgIndex] == nil {
-		return nil
-	}
-	expr := expressions[pkgIndex]
-	if entries, diags := hcl.ExprList(expr); !diags.HasErrors() && fileIndex < len(entries) {
-		expr = entries[fileIndex]
-	}
-	r := expr.Range()
-	return &r.Start
 }

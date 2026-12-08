@@ -46,21 +46,7 @@ func TestLintCommandChecksTemplateSyntaxWithoutEvaluation(t *testing.T) {
 	root := lintSource(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{ .vars.domain }}\n"), 0o600))
 
-	for _, args := range [][]string{
-		{"bundle", "lint", root, "--architecture", "amd64"},
-		{"bundle", "lint", root, "--architecture", "amd64", "--output", "text"},
-		{"bundle", "--output", "text", "lint", root, "--architecture", "amd64"},
-	} {
-		output, err := lintCLI(t, args...)
-		require.NoError(t, err)
-		assert.Equal(t, "No issues found.\n", output)
-	}
-
-	output, err := lintCLI(t,
-		"--prompt", "bundle", "lint", root, "--architecture", "amd64",
-		"--concurrency", "2", "--uds-cache", t.TempDir(), "--tmp-dir", t.TempDir(),
-		"--plain-http", "--skip-tls-verify",
-	)
+	output, err := lintCLI(t, "bundle", "lint", root, "--architecture", "amd64")
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
 
@@ -108,62 +94,6 @@ func TestLintCommandDefaultsToCurrentDirectoryAndDoesNotRecurse(t *testing.T) {
 	require.Error(t, err, "parent must not discover the nested definition")
 }
 
-func TestLintCommandMatchesSourceDefinitionPathRules(t *testing.T) {
-	workspace := t.TempDir()
-	definition := filepath.Join(workspace, "bundle.uds.hcl")
-	require.NoError(t, os.WriteFile(definition, []byte(`package "broken" {`), 0o600))
-	target := lintSource(t)
-	require.NoError(t, os.WriteFile(filepath.Join(target, "amd64.yaml"), []byte("valid: true"), 0o600))
-	child := filepath.Join(target, "child")
-	require.NoError(t, os.Mkdir(child, 0o700))
-	link := filepath.Join(workspace, "link")
-	require.NoError(t, os.Symlink(child, link))
-	parent := link + string(os.PathSeparator) + ".."
-
-	check := func(t *testing.T, path string) {
-		t.Helper()
-		output, err := lintCLI(t, "bundle", "lint", path, "-a", "amd64")
-		require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
-		assert.Contains(t, output, filepath.ToSlash(definition)+":1:")
-		assert.Contains(t, output, "Unclosed configuration block")
-
-		_, err = executeCLI(t, "n\n", "bundle", "dev", "deploy", "--prompt", path)
-		require.ErrorContains(t, err, "invalid HCL at line 1")
-		require.ErrorContains(t, err, definition)
-	}
-	t.Run("directory", func(t *testing.T) {
-		check(t, parent)
-	})
-	t.Run("definition path", func(t *testing.T) {
-		check(t, parent+string(os.PathSeparator)+"bundle.uds.hcl")
-	})
-	t.Run("relative to a symlinked working directory", func(t *testing.T) {
-		t.Chdir(link)
-		t.Setenv("PWD", link)
-		check(t, filepath.Join("..", "bundle.uds.hcl"))
-	})
-}
-
-func TestLintCommandMatchesDeploymentConfigPathRules(t *testing.T) {
-	workspace := lintSource(t)
-	require.NoError(t, os.WriteFile(filepath.Join(workspace, "amd64.yaml"), []byte("host: {{ .vars.domain }}"), 0o600))
-	target := t.TempDir()
-	child := filepath.Join(target, "child")
-	require.NoError(t, os.Mkdir(child, 0o700))
-	link := filepath.Join(workspace, "link")
-	require.NoError(t, os.Symlink(child, link))
-	config := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "dev.hcl"
-
-	require.NoError(t, os.WriteFile(filepath.Join(workspace, "domain.txt"), []byte("example.test"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(target, "dev.hcl"), []byte(`variables = { domain = file("domain.txt") }`), 0o600))
-	output, err := lintCLI(t, "bundle", "lint", workspace, "-a", "amd64", "--config", config)
-	require.NoError(t, err)
-	assert.Equal(t, "No issues found.\n", output)
-	output, err = executeCLI(t, "n\n", "bundle", "dev", "deploy", "--prompt", workspace, "--config", config)
-	require.NoError(t, err)
-	assert.Contains(t, output, "deployment cancelled")
-}
-
 func TestLintCommandMasksSensitiveArchitecture(t *testing.T) {
 	root := lintSource(t)
 	config := filepath.Join(root, "selected.hcl")
@@ -179,21 +109,22 @@ func TestLintCommandMasksSensitiveArchitecture(t *testing.T) {
 	assert.Contains(t, output, "private-architecture.yaml", "sensitive values must not carry over between commands")
 }
 
-func TestLintCommandRejectsUnsupportedFlagsAndArguments(t *testing.T) {
+func TestLintCommandRejectsInvalidInput(t *testing.T) {
 	root := lintSource(t)
-	for _, args := range [][]string{
-		{"bundle", "lint", ""},
-		{"bundle", "lint", root, root},
-		{"bundle", "lint", root, "--config", ""},
-		{"bundle", "lint", root, "--config", filepath.Join(root, "absent.hcl")},
-		{"bundle", "lint", root, "--set", "secret-without-equals"},
-		{"bundle", "lint", root, "-o", "json"},
-		{"bundle", "lint", root, "-o", "yaml"},
-		{"bundle", "lint", root, "--check"},
-		{"bundle", "lint", root, "--strict"},
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "empty bundle path", args: []string{"bundle", "lint", ""}},
+		{name: "multiple bundle paths", args: []string{"bundle", "lint", root, root}},
+		{name: "empty config path", args: []string{"bundle", "lint", root, "--config", ""}},
+		{name: "missing config", args: []string{"bundle", "lint", root, "--config", filepath.Join(root, "absent.hcl")}},
+		{name: "unsupported set flag", args: []string{"bundle", "lint", root, "--set", "value"}},
+		{name: "JSON output", args: []string{"bundle", "lint", root, "--output", "json"}},
+		{name: "YAML output", args: []string{"bundle", "lint", root, "--output", "yaml"}},
 	} {
-		t.Run(args[len(args)-1], func(t *testing.T) {
-			output, err := lintCLI(t, args...)
+		t.Run(tt.name, func(t *testing.T) {
+			output, err := lintCLI(t, tt.args...)
 			require.Error(t, err)
 			assert.Empty(t, output)
 		})

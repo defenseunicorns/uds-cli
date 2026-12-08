@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	bundlepkg "github.com/defenseunicorns/uds-cli/pkg/bundle"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,16 +19,25 @@ type lintFailWriter struct{}
 
 func (lintFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestLintWriterFailurePrecedesDiagnosticFailure(t *testing.T) {
-	for _, source := range []string{
-		"broken {",
-		"uds { bundle_api_version = \"uds.dev/v1alpha1\" }\nmetadata { name = \"test\" }\npackage \"app\" { source = \"oci://invalid.example.test/app:1\" }\n",
+func TestLintReturnsOutputErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		source string
+	}{
+		{name: "diagnostics", source: "broken {"},
+		{name: "success", source: "uds { bundle_api_version = \"uds.dev/v1alpha1\" }\nmetadata { name = \"test\" }\npackage \"app\" { source = \"oci://invalid.example.test/app:1\" }\n"},
 	} {
-		root := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(root, "bundle.uds.hcl"), []byte(source), 0o600))
-		o := &LintOptions{Path: root, IOStreams: iostreams.New(nil, lintFailWriter{}, nil)}
-		err := o.Run(t.Context())
-		require.ErrorIs(t, err, io.ErrClosedPipe)
-		assert.NotErrorIs(t, err, ErrLintFailed)
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "bundle.uds.hcl"), []byte(tt.source), 0o600))
+			defaults := NewConfigResolver().Defaults()
+			o := NewLintOptions(iostreams.New(nil, lintFailWriter{}, nil))
+			o.BundlePath = root
+			o.Config = &bundlepkg.UDSBundleConfig{Options: &defaults}
+
+			err := o.Run(t.Context())
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+			assert.NotErrorIs(t, err, ErrLintFailed)
+		})
 	}
 }

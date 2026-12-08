@@ -11,20 +11,30 @@ import (
 	"strings"
 
 	"github.com/defenseunicorns/uds-cli/internal/bundle/analysis"
+	bundlepkg "github.com/defenseunicorns/uds-cli/pkg/bundle"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/spf13/cobra"
 )
 
 // LintOptions holds CLI inputs for checking a saved bundle definition.
 type LintOptions struct {
-	Path string
-	analysis.Options
+	BundlePath string
+	Config     *bundlepkg.UDSBundleConfig
+	Output     string
 	iostreams.IOStreams
+
+	configPath        string
+	configFlagChanged bool
+}
+
+// NewLintOptions returns options for the lint command.
+func NewLintOptions(streams iostreams.IOStreams) *LintOptions {
+	return &LintOptions{IOStreams: streams}
 }
 
 // NewLintCommand creates the single-bundle source lint command.
 func NewLintCommand(streams iostreams.IOStreams) *cobra.Command {
-	o := &LintOptions{IOStreams: streams}
+	o := NewLintOptions(streams)
 	cmd := &cobra.Command{
 		Use:   "lint [bundle-definition]",
 		Short: "Check a bundle definition and its values templates",
@@ -50,38 +60,50 @@ Lint prints text output and rejects non-text output formats.`,
 	return WithHCLDiagnostics(cmd, &o.IOStreams)
 }
 
-// Complete collects CLI-only settings without resolving deployment configuration.
+// Complete collects CLI settings and resolves the base configuration.
 func (o *LintOptions) Complete(cmd *cobra.Command, args []string) error {
-	o.Path = "."
+	o.BundlePath = "."
 	if len(args) > 0 {
-		o.Path = args[0]
+		o.BundlePath = args[0]
 	}
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	flags := SnapshotFlags(cmd)
+	config, configPath, err := NewConfigResolver().resolveBase(ctx, o.IOStreams, flags)
+	if err != nil {
+		return err
+	}
+	o.Config = config
+	o.configPath = configPath
 	if flag := cmd.Flag("config"); flag != nil {
-		o.ConfigPath = flag.Value.String()
-		if flag.Changed && strings.TrimSpace(o.ConfigPath) == "" {
-			return fmt.Errorf("--config must not be empty: %w", ErrInvalidArgument)
-		}
+		o.configFlagChanged = flag.Changed
 	}
-	if flag := cmd.Flag("architecture"); flag != nil && flag.Changed {
-		o.Architecture = flag.Value.String()
-	}
-	if flag := cmd.Flag("output"); flag != nil && flag.Changed && flag.Value.String() != "text" {
-		return fmt.Errorf("--output %q is not supported by bundle lint; use text: %w", flag.Value.String(), ErrInvalidArgument)
+	if flag := cmd.Flag("output"); flag != nil {
+		o.Output = flag.Value.String()
 	}
 	return nil
 }
 
 // Validate checks lint-specific CLI inputs.
 func (o *LintOptions) Validate() error {
-	if strings.TrimSpace(o.Path) == "" {
+	if strings.TrimSpace(o.BundlePath) == "" {
 		return fmt.Errorf("bundle path must not be empty: %w", ErrInvalidArgument)
 	}
-	return ValidateBundlePath(o.Path)
+	if o.configFlagChanged && strings.TrimSpace(o.configPath) == "" {
+		return fmt.Errorf("--config must not be empty: %w", ErrInvalidArgument)
+	}
+	if o.Output != "text" {
+		return fmt.Errorf("--output %q is not supported by bundle lint; use text: %w", o.Output, ErrInvalidArgument)
+	}
+	return ValidateBundlePath(o.BundlePath)
 }
 
 // Run checks sources, prints their diagnostics, and returns a failure when found.
 func (o *LintOptions) Run(ctx context.Context) error {
-	diagnostics, err := analysis.Lint(ctx, o.Path, o.Options)
+	diagnostics, err := analysis.Lint(ctx, o.BundlePath, o.Config.Options.Architecture)
 	if err != nil {
 		return err
 	}
@@ -89,24 +111,22 @@ func (o *LintOptions) Run(ctx context.Context) error {
 		_, err := fmt.Fprintln(o.Out(), "No issues found.")
 		return err
 	}
-	cwd, err := os.Getwd()
-	for _, d := range diagnostics {
-		path := d.Path
-		if err == nil && filepath.IsAbs(path) && filepath.Clean(path) == path {
-			// Use absolute paths outside the working directory so a leading
-			// parent segment does not depend on how the caller entered it.
-			if rel, relErr := filepath.Rel(cwd, path); relErr == nil && filepath.IsLocal(rel) {
-				path = rel
+	cwd, cwdErr := os.Getwd()
+	for _, diagnostic := range diagnostics {
+		path := diagnostic.Path
+		if cwdErr == nil {
+			if relative, err := filepath.Rel(cwd, path); err == nil && filepath.IsLocal(relative) {
+				path = relative
 			}
 		}
 		location := filepath.ToSlash(path)
-		if d.Line > 0 {
-			location += fmt.Sprintf(":%d", d.Line)
-			if d.Column > 0 {
-				location += fmt.Sprintf(":%d", d.Column)
+		if diagnostic.Line > 0 {
+			location += fmt.Sprintf(":%d", diagnostic.Line)
+			if diagnostic.Column > 0 {
+				location += fmt.Sprintf(":%d", diagnostic.Column)
 			}
 		}
-		if _, err := fmt.Fprintf(o.Out(), "%s: %s\n", location, d.Message); err != nil {
+		if _, err := fmt.Fprintf(o.Out(), "%s: %s\n", location, diagnostic.Message); err != nil {
 			return fmt.Errorf("write lint result: %w", err)
 		}
 	}

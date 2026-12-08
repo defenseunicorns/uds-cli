@@ -46,8 +46,7 @@ func TestParseSavedFileSnapshots(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "shared.txt"), []byte("snapshot"), 0o600))
 	bundlePath := filepath.Join(root, "bundle.uds.hcl")
 	defaultsPath := filepath.Join(root, "defaults.uds.hcl")
-	configPath := filepath.Join(root, "config.uds.hcl")
-	for _, path := range []string{bundlePath, defaultsPath, configPath} {
+	for _, path := range []string{bundlePath, defaultsPath} {
 		require.NoError(t, os.WriteFile(path, []byte("changed on disk {"), 0o600))
 	}
 
@@ -64,10 +63,6 @@ package "app" { source = "./app.tar.zst" }
 	defaults, _, err := ParseDefaultsFileContent(t.Context(), defaultsPath, src)
 	require.NoError(t, err)
 	assert.Equal(t, Variables{"domain": "snapshot"}, defaults)
-
-	config, err := ParseBundleConfigFileContent(t.Context(), configPath, src)
-	require.NoError(t, err)
-	assert.Equal(t, Variables{"domain": "snapshot"}, config.Variables)
 }
 
 func TestParseBundleFile_SpecCompliant(t *testing.T) {
