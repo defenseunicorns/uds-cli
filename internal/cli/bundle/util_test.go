@@ -153,6 +153,7 @@ func TestValidateDir(t *testing.T) {
 func TestValidateBundlePath(t *testing.T) {
 	// Set up temporary test files and directories
 	tempDir := t.TempDir()
+	t.Chdir(tempDir)
 
 	// Create a valid directory with bundle.uds.hcl
 	validDir := filepath.Join(tempDir, "valid")
@@ -164,9 +165,9 @@ func TestValidateBundlePath(t *testing.T) {
 	emptyDir := filepath.Join(tempDir, "empty")
 	require.NoError(t, os.Mkdir(emptyDir, 0o755))
 
-	// Create a directoryory starting with .
-	dotDir := filepath.Join(tempDir, ".github")
-	require.NoError(t, os.Mkdir(dotDir, 0o755))
+	// Create a directory starting with .
+	dotDir := filepath.Join(".github", "bundles", "aks")
+	require.NoError(t, os.MkdirAll(dotDir, 0o755))
 	dotBundleFile := filepath.Join(dotDir, bundleFileName)
 	require.NoError(t, os.WriteFile(dotBundleFile, []byte("test content"), 0o600))
 
@@ -233,7 +234,7 @@ func TestValidateBundlePath(t *testing.T) {
 			wantErr: "directory does not contain bundle.uds.hcl",
 		},
 		{
-			name:    "directory path starting with .",
+			name:    "relative path under a dot-directory",
 			ref:     dotDir,
 			wantErr: "",
 		},
