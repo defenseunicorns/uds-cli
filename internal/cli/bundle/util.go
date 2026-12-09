@@ -77,42 +77,41 @@ func ValidateBundlePath(ref string, opts ...ValidateBundlePathOption) error {
 		return fmt.Errorf("bundle file path is required: %w", ErrInvalidArgument)
 	}
 
-	// Check for OCI reference (before filesystem checks)
-	if isOCIReference(ref) {
-		if !cfg.allowOCIReferenceBundlePath {
-			return fmt.Errorf("%w: %w", ErrOCINotSupported, ErrUnsupportedSource)
+	info, err := os.Stat(ref)
+	if err != nil {
+		if isOCIReference(ref) {
+			if !cfg.allowOCIReferenceBundlePath {
+				return fmt.Errorf("%w: %w", ErrOCINotSupported, ErrUnsupportedSource)
+			}
+			if err := ValidateArtifactReference(ref); err != nil {
+				return fmt.Errorf("invalid OCI bundle reference %q: %w", ref, err)
+			}
+			return nil
 		}
-		if err := ValidateArtifactReference(ref); err != nil {
-			return fmt.Errorf("invalid OCI bundle reference %q: %w", ref, err)
+
+		if isTarZst(ref) {
+			if !cfg.allowArtifactBundlePath {
+				return fmt.Errorf("tar.zst bundles are not supported for this command: %w", ErrUnsupportedSource)
+			} else {
+				return fmt.Errorf("bundle artifact not found: %s: %w: %w", ref, ErrPathNotFound, err)
+			}
 		}
-		return nil
+
+		if os.IsNotExist(err) {
+			return fmt.Errorf("bundle path not found: %s: %w: %w", ref, ErrPathNotFound, err)
+		}
+
+		return fmt.Errorf("cannot access bundle path %s: %w: %w", ref, ErrInvalidPath, err)
 	}
 
-	// Check for tar.zst archive (before filesystem checks)
 	if isTarZst(ref) {
 		if !cfg.allowArtifactBundlePath {
 			return fmt.Errorf("tar.zst bundles are not supported for this command: %w", ErrUnsupportedSource)
-		}
-		info, err := os.Stat(ref)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("bundle artifact not found: %s: %w: %w", ref, ErrPathNotFound, err)
-			}
-			return fmt.Errorf("cannot access bundle artifact %s: %w: %w", ref, ErrInvalidPath, err)
 		}
 		if info.IsDir() {
 			return fmt.Errorf("bundle artifact path is a directory: %s: %w", ref, ErrInvalidPath)
 		}
 		return nil
-	}
-
-	// Check if the path exists
-	info, err := os.Stat(ref)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("bundle path not found: %s: %w: %w", ref, ErrPathNotFound, err)
-		}
-		return fmt.Errorf("cannot access bundle path %s: %w: %w", ref, ErrInvalidPath, err)
 	}
 
 	if info.IsDir() {
