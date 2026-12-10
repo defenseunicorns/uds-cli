@@ -194,7 +194,7 @@ func (p *HCLParser) parseBundleContent(ctx context.Context, src []byte, filename
 	var decoded decodedBundle
 	diags := decodeStructured(hclFile, evalContext, &decoded, scope, nil)
 	if diags.HasErrors() {
-		return nil, nil, fmt.Errorf("%w from %q: %w", ErrDecodeBundle, filename, NewHCLDiagnosticError(diags))
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrDecodeBundle, filename, NewHCLDiagnosticsError(diags))
 	}
 
 	// Post-process each package to extract depends_on from Remain

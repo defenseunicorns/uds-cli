@@ -430,7 +430,7 @@ func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope)
 		slices.SortFunc(diags, func(a, b *hcl.Diagnostic) int {
 			return cmp.Compare(a.Subject.Start.Byte, b.Subject.Start.Byte)
 		})
-		var schemaErrors []error
+		var schemaErrors []*HCLDiagnosticError
 		for _, d := range diags {
 			diagnostic := NewHCLDiagnosticError(hcl.Diagnostics{d})
 			if d.Summary == "Unsupported argument" || d.Summary == "Unsupported block type" {
@@ -439,7 +439,7 @@ func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope)
 			}
 			schemaErrors = append(schemaErrors, diagnostic)
 		}
-		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, errors.Join(schemaErrors...))
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, &HCLDiagnosticsError{Diagnostics: schemaErrors})
 	}
 
 	evalContext, err := fileContext(hclFile, hclFunctions(baseDir, scope), nil)

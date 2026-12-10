@@ -73,14 +73,17 @@ func TestLintValuesTemplateSyntaxWithoutEvaluation(t *testing.T) {
 
 func TestLintParsesAdjacentDefaults(t *testing.T) {
 	root := fixture(t, `values_files = ["values.yaml"]`)
-	defaults := put(t, root, "defaults.uds.hcl", `variables = {`)
+	defaults := put(t, root, "defaults.uds.hcl", "first = true\nsecond = true\n")
 	put(t, root, "config.uds.hcl", `this adjacent config is ignored`)
 	put(t, root, "values.yaml", `hostname: {{ .vars.domain }}`)
 
 	diagnostics, err := Lint(t.Context(), root, "")
 	require.NoError(t, err)
-	require.NotEmpty(t, diagnostics)
+	require.Len(t, diagnostics, 2)
 	assert.Equal(t, defaults, diagnostics[0].Path)
+	assert.Contains(t, diagnostics[0].Message, `argument named "first"`)
+	assert.Equal(t, defaults, diagnostics[1].Path)
+	assert.Contains(t, diagnostics[1].Message, `argument named "second"`)
 
 	put(t, root, "defaults.uds.hcl", `variables = { domain = "default" }`)
 	diagnostics, err = Lint(t.Context(), root, "")
@@ -137,14 +140,18 @@ func TestLintMissingFilesAndIndependentFailures(t *testing.T) {
 }
 
 func TestLintSourceAndDomainErrors(t *testing.T) {
-	for _, tt := range []struct{ name, content, want string }{
-		{"syntax", `package "app" {`, "bundle.uds.hcl"},
-		{"domain validation", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = ""`, 1), "metadata.name is required"},
-		{"evaluation", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = local.missing`, 1), "Unsupported attribute"},
-		{"invalid dependency expression", fmt.Sprintf(healthyBundle, `depends_on = ["base"]`), "depends_on element must be a package reference (e.g., package.core_base)"},
-		{"invalid dependency list", fmt.Sprintf(healthyBundle, `depends_on = package.app`), "must be a list of package references"},
-		{"unknown dependency", fmt.Sprintf(healthyBundle, `depends_on = [package.missing]`), "unknown package"},
-		{"dependency cycle", fmt.Sprintf(healthyBundle, `depends_on = [package.other]`) + "\npackage \"other\" {\n source = \"oci://invalid.example.test/other:1\"\n depends_on = [package.app]\n}\n", "cycle"},
+	for _, tt := range []struct {
+		name, content string
+		wants         []string
+	}{
+		{"syntax", `package "app" {`, []string{"bundle.uds.hcl"}},
+		{"bundle schema", strings.Replace(fmt.Sprintf(healthyBundle, ""), `bundle_api_version = "uds.dev/v1alpha1"`, "bundle_api_version = \"uds.dev/v1alpha1\"\n  first = true\n  second = true", 1), []string{`argument named "first"`, `argument named "second"`}},
+		{"domain validation", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = ""`, 1), []string{"metadata.name is required"}},
+		{"evaluation", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = local.missing`, 1), []string{"Unsupported attribute"}},
+		{"invalid dependency expression", fmt.Sprintf(healthyBundle, `depends_on = ["base"]`), []string{"depends_on element must be a package reference (e.g., package.core_base)"}},
+		{"invalid dependency list", fmt.Sprintf(healthyBundle, `depends_on = package.app`), []string{"must be a list of package references"}},
+		{"unknown dependency", fmt.Sprintf(healthyBundle, `depends_on = [package.missing]`), []string{"unknown package"}},
+		{"dependency cycle", fmt.Sprintf(healthyBundle, `depends_on = [package.other]`) + "\npackage \"other\" {\n source = \"oci://invalid.example.test/other:1\"\n depends_on = [package.app]\n}\n", []string{"cycle"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -152,7 +159,9 @@ func TestLintSourceAndDomainErrors(t *testing.T) {
 			diagnostics, err := Lint(t.Context(), root, "")
 			require.NoError(t, err)
 			require.NotEmpty(t, diagnostics)
-			assert.Contains(t, fmt.Sprint(diagnostics), tt.want)
+			for _, want := range tt.wants {
+				assert.Contains(t, fmt.Sprint(diagnostics), want)
+			}
 		})
 	}
 }

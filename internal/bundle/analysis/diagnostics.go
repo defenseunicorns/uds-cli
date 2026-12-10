@@ -69,6 +69,15 @@ func (d document) diagnostics(err error, fallback string) []Diagnostic {
 	if errors.Is(err, bundle.ErrParseHCL) || errors.Is(err, bundle.ErrParseDefaults) {
 		return d.syntaxDiagnostics()
 	}
+	var diagnosticsError *bundle.HCLDiagnosticsError
+	if errors.As(err, &diagnosticsError) {
+		var result []Diagnostic
+		for _, diagnostic := range diagnosticsError.Diagnostics {
+			result = append(result, d.diagnostics(diagnostic, fallback)...)
+		}
+		return result
+	}
+
 	var duplicate *bundle.DuplicateLocalError
 	var undefined *bundle.UndefinedLocalDependencyError
 	var cycle *bundle.CyclicLocalDependencyError
