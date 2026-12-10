@@ -5,6 +5,7 @@ package bundle
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/types"
@@ -30,7 +31,10 @@ func filterResumePackages(packages []types.Package, deployed []state.DeployedPac
 		if err != nil {
 			return nil, fmt.Errorf("read package %q metadata for resume: %w", pkg.Name, err)
 		}
-		definition, err = filters.Apply(definition, filters.ForDeploy(strings.Join(pkg.OptionalComponents, ",")))
+		definition, err = filters.Apply(definition, filters.Combine(
+			filters.ForDeploy(strings.Join(pkg.OptionalComponents, ",")),
+			filters.ByLocalOS(runtime.GOOS),
+		))
 		if err != nil {
 			return nil, fmt.Errorf("filter package %q components for resume: %w", pkg.Name, err)
 		}
@@ -48,6 +52,9 @@ func resumeDeploymentMatches(intended []api.Component, record *state.DeployedPac
 		return false
 	}
 	if len(intended) != len(record.DeployedComponents) {
+		return false
+	}
+	if _, err := record.Definition(); err != nil {
 		return false
 	}
 	names := make(map[string]struct{}, len(intended))

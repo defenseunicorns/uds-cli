@@ -4,13 +4,16 @@
 package bundle
 
 import (
+	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/types"
 	"github.com/stretchr/testify/require"
 	"github.com/zarf-dev/zarf/src/api"
+	"github.com/zarf-dev/zarf/src/api/v1beta1"
 	"github.com/zarf-dev/zarf/src/pkg/state"
 )
 
@@ -57,6 +60,11 @@ func TestFilterResumePackagesMatching(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	pkg := types.Package{Name: "example", Namespace: "team-a", Ref: "1.0.0@" + digest}
 	definition := api.Package{Components: []api.Component{{Name: "main"}, {Name: "extra", Optional: true}}}
+	otherOS := "windows"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	definition.Components = append(definition.Components, api.Component{Name: "other-os", Target: api.ComponentTarget{OS: otherOS}})
 	success := state.ComponentEvent{Type: state.EventTypeDeploy, Outcome: state.EventOutcomeSucceeded}
 	matching := state.DeployedPackage{
 		Name: pkg.Name, NamespaceOverride: pkg.Namespace, Digest: digest,
@@ -68,6 +76,9 @@ func TestFilterResumePackagesMatching(t *testing.T) {
 		skip   bool
 	}{
 		{name: "exact successful match", skip: true},
+		{name: "unreadable deployed definition", change: func(_ *types.Package, record *state.DeployedPackage) {
+			record.PackageData = map[string]json.RawMessage{v1beta1.APIVersion: json.RawMessage(`[]`)}
+		}},
 		{name: "legacy successful component status", skip: true, change: func(_ *types.Package, record *state.DeployedPackage) {
 			record.DeployedComponents = []state.DeployedComponent{{Name: "main", Status: state.ComponentStatusSucceeded}} //nolint:staticcheck // Exercise state saved before component events existed.
 		}},

@@ -22,6 +22,7 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/bundler/pusher"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/config"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/message"
+	"github.com/defenseunicorns/uds-cli/pkg/legacy/sources"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/types"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils/boci"
@@ -30,8 +31,13 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
 	"github.com/zarf-dev/zarf/src/api"
+	"github.com/zarf-dev/zarf/src/api/convert"
+	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Verify Legacy v1alpha1 package compatibility.
+	"github.com/zarf-dev/zarf/src/api/v1beta1"
 	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
+	"github.com/zarf-dev/zarf/src/pkg/state"
 	"github.com/zarf-dev/zarf/src/pkg/zoci"
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 	"oras.land/oras-go/v2/content"
@@ -356,6 +362,54 @@ func TestCrossRegistryPackageWithImageLoadsFromBundle(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, sourceBytes, loadedBytes)
 	}
+
+	t.Run("resume uses the resolved dev override outside the bundle", func(t *testing.T) {
+		dev, insecure := config.Dev, config.CommonOptions.Insecure
+		config.Dev, config.CommonOptions.Insecure = true, true
+		t.Cleanup(func() { config.Dev, config.CommonOptions.Insecure = dev, insecure })
+
+		repo := strings.TrimSuffix(srcRef, ":v1")
+		override, err := zoci.NewRemote(ctx, repo+":v2", platform, options)
+		require.NoError(t, err)
+		checksums := pushPackageFile(nil, layout.Checksums)
+		yaml := pushPackageFile([]byte(`kind: ZarfPackageConfig
+metadata:
+  name: test
+  version: v2
+  aggregateChecksum: `+checksums.Digest.Encoded()+`
+components:
+  - name: main
+    required: true
+`), layout.ZarfYAML)
+		_, err = boci.ToOCIRemote(ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			Config:    packageConfig,
+			Layers:    []ocispec.Descriptor{yaml, checksums},
+		}, ocispec.MediaTypeImageManifest, override.OrasRemote)
+		require.NoError(t, err)
+
+		cfg := types.BundleConfig{
+			DeployOpts:    types.BundleDeployOptions{Source: provider.src, Resume: true},
+			DevDeployOpts: types.BundleDevDeployOptions{Ref: map[string]string{"test": "v2"}},
+		}
+		b := Bundle{cfg: &cfg}
+		pkg := loaded.Packages[0]
+		pkg.Repository = repo
+		pkg, err = b.setPackageRef(pkg)
+		require.NoError(t, err)
+		definition, err := b.readPackageMetadata(pkg, true)
+		require.NoError(t, err)
+		require.Equal(t, "v2", definition.Metadata.Version)
+
+		digest, err := packageManifestDigest(pkg)
+		require.NoError(t, err)
+		source, err := sources.NewFromLocation(cfg, pkg, t.TempDir(), nil, false, digest, nil)
+		require.NoError(t, err)
+		pkgLayout, _, err := source.LoadPackage(ctx, filters.ForDeploy(""))
+		require.NoError(t, err)
+		require.Equal(t, "v2", pkgLayout.Definition().Metadata.Version)
+		require.Equal(t, digest.String(), pkgLayout.Digest())
+	})
 }
 
 func TestPackageManifestDigest(t *testing.T) {
@@ -584,4 +638,79 @@ func Test_GetBundleMetadata(t *testing.T) {
 	require.Equal(t, "test-metadata", bndlClient.GetMetadata().Name)
 	require.Equal(t, "test-description", bndlClient.GetMetadata().Description)
 	require.Equal(t, "0.0.1", bndlClient.GetMetadata().Version)
+}
+
+func Test_deployedPackageIsSuccessful(t *testing.T) {
+	boolPtr := func(v bool) *bool {
+		return &v
+	}
+
+	tests := []struct {
+		name               string
+		description        string
+		definition         v1alpha1.ZarfPackage
+		deployedComponents []state.DeployedComponent
+		want               bool
+	}{
+		{
+			name:        "SuccessAllSucceededRequiredPresent",
+			description: "returns true when all deployed components succeeded and required components are present",
+			definition: v1alpha1.ZarfPackage{
+				Components: []v1alpha1.ZarfComponent{
+					{Name: "component-a", Required: boolPtr(true)},
+					{Name: "component-b"},
+				},
+			},
+			deployedComponents: []state.DeployedComponent{
+				{Name: "component-a", Status: state.ComponentStatusSucceeded},
+				{Name: "component-b", Status: state.ComponentStatusSucceeded},
+			},
+			want: true,
+		},
+		{
+			name:        "FailRequiredMissing",
+			description: "returns false when a required component is missing from deployed components",
+			definition: v1alpha1.ZarfPackage{
+				Components: []v1alpha1.ZarfComponent{
+					{Name: "component-a", Required: boolPtr(true)},
+					{Name: "component-b"},
+				},
+			},
+			deployedComponents: []state.DeployedComponent{
+				{Name: "component-b", Status: state.ComponentStatusSucceeded},
+			},
+			want: false,
+		},
+		{
+			name:        "FailDeployedComponentNotSucceeded",
+			description: "returns false when any deployed component is not succeeded",
+			definition: v1alpha1.ZarfPackage{
+				Components: []v1alpha1.ZarfComponent{
+					{Name: "component-a", Required: boolPtr(true)},
+				},
+			},
+			deployedComponents: []state.DeployedComponent{
+				{Name: "component-a", Status: state.ComponentStatusFailed},
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("legacy Data", func(t *testing.T) {
+				pkg := state.DeployedPackage{Name: "test", DeployedComponents: tt.deployedComponents}
+				pkg.Data = tt.definition //nolint:staticcheck // Exercise Definition's fallback for state saved before PackageData existed.
+				require.Equal(t, tt.want, deployedPackageIsSuccessful(pkg))
+			})
+			t.Run("current PackageData", func(t *testing.T) {
+				pkg := state.DeployedPackage{Name: "test", DeployedComponents: tt.deployedComponents}
+				definition := convert.PackageFromV1alpha1(tt.definition) //nolint:staticcheck // Exercise compatibility with existing v1alpha1 deployment records.
+				definition.APIVersion = v1beta1.APIVersion
+				require.NoError(t, pkg.SetPackageDefinition(definition))
+				require.NotEmpty(t, pkg.PackageData)
+				require.Equal(t, tt.want, deployedPackageIsSuccessful(pkg))
+			})
+		})
+	}
 }

@@ -59,19 +59,20 @@ func (b *Bundle) Deploy(ctx context.Context) error {
 		}
 	}
 
-	// Resolve development refs before comparing them with deployed state.
-	if config.Dev && !strings.Contains(b.cfg.DeployOpts.Source, "tar.zst") {
-		for i, pkg := range packagesToDeploy {
-			resolved, err := b.setPackageRef(pkg)
-			if err != nil {
-				return err
-			}
-			packagesToDeploy[i] = resolved
-		}
-	}
-
 	// if resume, filter for packages not yet deployed successfully
 	if b.cfg.DeployOpts.Resume {
+		// Resolve development overrides before comparing package digests.
+		if config.Dev && !strings.Contains(b.cfg.DeployOpts.Source, "tar.zst") {
+			packagesToDeploy = slices.Clone(packagesToDeploy)
+			for i, pkg := range packagesToDeploy {
+				resolved, err := b.setPackageRef(pkg)
+				if err != nil {
+					return err
+				}
+				packagesToDeploy[i] = resolved
+			}
+		}
+
 		c, err := cluster.New(ctx)
 		if err != nil {
 			return fmt.Errorf("read deployed packages for resume: %w", err)
@@ -80,7 +81,9 @@ func (b *Bundle) Deploy(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read deployed packages for resume: %w", err)
 		}
-		packagesToDeploy, err = filterResumePackages(packagesToDeploy, deployed, b.getMetadata)
+		packagesToDeploy, err = filterResumePackages(packagesToDeploy, deployed, func(pkg types.Package) (api.Package, error) {
+			return b.readPackageMetadata(pkg, true)
+		})
 		if err != nil {
 			return err
 		}
@@ -94,7 +97,15 @@ func deployPackages(ctx context.Context, packagesToDeploy []types.Package, b *Bu
 	bundleExportedVars := make(map[string]map[string]string)
 	var stateRegistryInfo *state.RegistryInfo
 
-	for _, pkg := range packagesToDeploy {
+	for i, pkg := range packagesToDeploy {
+		// for dev mode update package ref for remote bundles, refs for local bundles updated on create
+		if config.Dev && !strings.Contains(b.cfg.DeployOpts.Source, "tar.zst") && !b.cfg.DeployOpts.Resume {
+			pkg, err := b.setPackageRef(pkg)
+			if err != nil {
+				return err
+			}
+			b.bundle.Packages[i] = pkg
+		}
 		manifestDigest, err := packageManifestDigest(pkg)
 		if err != nil {
 			return err
