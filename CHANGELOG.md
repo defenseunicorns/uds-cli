@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/defenseunicorns/uds-cli/compare/v0.43.0...v0.44.0) (2026-12-10)
+
+
+### Features
+
+* support locals in bundle defaults and config ([#1652](https://github.com/defenseunicorns/uds-cli/issues/1652)) ([bc7f142](https://github.com/defenseunicorns/uds-cli/commit/bc7f1420d36671d98f9a4747fdcb586323e6bbd2))
+
+
+### Miscellaneous
+
+* **deps:** update support-deps ([#1654](https://github.com/defenseunicorns/uds-cli/issues/1654)) ([28f27cf](https://github.com/defenseunicorns/uds-cli/commit/28f27cff125bd203130f16cc75259dfa9b6ae699))
+
 ## [0.43.0](https://github.com/defenseunicorns/uds-cli/compare/v0.42.0...v0.43.0) (2026-12-07)
 
 
