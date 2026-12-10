@@ -73,7 +73,11 @@ func Lint(ctx context.Context, bundlePath, architecture string) ([]Diagnostic, e
 				if err := ctx.Err(); err != nil {
 					return nil, scope.Error(err)
 				}
-				values, err := loadDocument(bundle.ResolveValuesFilePath(bundleDir, valuesPath))
+				resolvedPath := bundle.ResolveValuesFilePath(bundleDir, valuesPath)
+				if scope.Replace(valuesPath) != valuesPath {
+					scope.Add(resolvedPath)
+				}
+				values, err := loadDocument(resolvedPath)
 				if err != nil {
 					diagnostics = append(diagnostics, Diagnostic{
 						Path:    definition.path,
@@ -122,9 +126,5 @@ func definitionPath(path string) (string, error) {
 	if !info.IsDir() && filepath.Base(path) != bundle.BundleFileName {
 		return "", fmt.Errorf("expected %s: %w", bundle.BundleFileName, ErrInvalidInput)
 	}
-	filename, err := filepath.Abs(bundle.ResolveBundlePath(path))
-	if err != nil {
-		return "", fmt.Errorf("resolve bundle path: %w", err)
-	}
-	return filename, nil
+	return bundle.ResolveBundlePath(path), nil
 }

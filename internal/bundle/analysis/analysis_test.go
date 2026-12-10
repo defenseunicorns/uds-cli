@@ -188,12 +188,35 @@ func TestLintNoRecursionAndInputFailures(t *testing.T) {
 }
 
 func TestLintRedactsSensitivePaths(t *testing.T) {
-	root := fixture(t, `values_files = [sensitive("bundle-secret.yaml")]`)
+	root := fixture(t, `values_files = [sensitive("missing-secret.yaml"), sensitive("./template-secret.yaml")]`)
+	put(t, root, "template-secret.yaml", "{{")
+
 	diagnostics, err := Lint(t.Context(), root, "")
 	require.NoError(t, err)
+	require.Len(t, diagnostics, 2)
+	output := fmt.Sprint(diagnostics)
+	assert.NotContains(t, output, "missing-secret.yaml")
+	assert.NotContains(t, output, "template-secret.yaml")
+	assert.Contains(t, output, "***")
+	assert.Contains(t, output, "invalid values template syntax")
+}
+
+func TestLintPreservesSymlinkPathTraversal(t *testing.T) {
+	root := t.TempDir()
+	actual := filepath.Join(root, "actual")
+	require.NoError(t, os.MkdirAll(filepath.Join(actual, "child"), 0o700))
+	if err := os.Symlink(filepath.Join(actual, "child"), filepath.Join(root, "link")); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	put(t, root, "bundle.uds.hcl", fmt.Sprintf(healthyBundle, ""))
+	put(t, actual, "bundle.uds.hcl", strings.Replace(fmt.Sprintf(healthyBundle, ""), `name = "lint-test"`, `name = ""`, 1))
+
+	selected := filepath.Join(root, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + "bundle.uds.hcl"
+	diagnostics, err := Lint(t.Context(), selected, "")
+	require.NoError(t, err)
 	require.Len(t, diagnostics, 1)
-	assert.NotContains(t, fmt.Sprint(diagnostics), "bundle-secret.yaml")
-	assert.Contains(t, diagnostics[0].Message, "***")
+	assert.Equal(t, selected, diagnostics[0].Path)
+	assert.Contains(t, diagnostics[0].Message, "metadata.name is required")
 }
 
 func TestDiagnosticUnicodePositions(t *testing.T) {
