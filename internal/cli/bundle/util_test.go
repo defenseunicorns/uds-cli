@@ -153,6 +153,7 @@ func TestValidateDir(t *testing.T) {
 func TestValidateBundlePath(t *testing.T) {
 	// Set up temporary test files and directories
 	tempDir := t.TempDir()
+	t.Chdir(tempDir)
 
 	// Create a valid directory with bundle.uds.hcl
 	validDir := filepath.Join(tempDir, "valid")
@@ -163,6 +164,12 @@ func TestValidateBundlePath(t *testing.T) {
 	// Create an empty directory (no bundle.uds.hcl)
 	emptyDir := filepath.Join(tempDir, "empty")
 	require.NoError(t, os.Mkdir(emptyDir, 0o755))
+
+	// Create a directory starting with .
+	dotDir := filepath.Join(".github", "bundles", "aks")
+	require.NoError(t, os.MkdirAll(dotDir, 0o755))
+	dotBundleFile := filepath.Join(dotDir, bundleFileName)
+	require.NoError(t, os.WriteFile(dotBundleFile, []byte("test content"), 0o600))
 
 	// Create a directory with .hcl suffix
 	hclSuffixDir := filepath.Join(tempDir, "bundle.uds.hcl")
@@ -181,65 +188,63 @@ func TestValidateBundlePath(t *testing.T) {
 		ref     string
 		wantErr string
 	}{
-		// Success cases
 		{
-			name:    "valid HCL file",
+			name:    "accepts a bundle definition file",
 			ref:     validBundleFile,
 			wantErr: "",
 		},
 		{
-			name:    "valid directory with bundle.uds.hcl",
+			name:    "accepts a directory containing a bundle definition",
 			ref:     validDir,
 			wantErr: "",
 		},
-		// Error cases - empty/invalid input
 		{
-			name:    "empty string",
+			name:    "rejects an empty path",
 			ref:     "",
 			wantErr: "bundle file path is required",
 		},
-		// Error cases - OCI references (not yet supported)
 		{
-			name:    "OCI reference with scheme",
+			name:    "rejects an OCI reference with a scheme",
 			ref:     "oci://ghcr.io/test/bundle:v1",
 			wantErr: ErrOCINotSupported.Error(),
 		},
 		{
-			name:    "OCI reference without scheme",
+			name:    "rejects an OCI reference without a scheme",
 			ref:     "ghcr.io/test/bundle:v1",
 			wantErr: ErrOCINotSupported.Error(),
 		},
-		// Error cases - tar.zst (are not supported by ValidateBundlePath)
 		{
-			name:    "tar.zst archive that exists",
+			name:    "rejects an existing artifact when artifacts are disabled",
 			ref:     tarZstFile,
 			wantErr: "tar.zst bundles are not supported",
 		},
 		{
-			name:    "tar.zst archive path that doesn't exist",
+			name:    "rejects a missing artifact when artifacts are disabled",
 			ref:     "nonexistent.tar.zst",
 			wantErr: "tar.zst bundles are not supported",
 		},
-		// Error cases - file not found
 		{
-			name:    "non-existent path",
+			name:    "rejects a missing bundle definition path",
 			ref:     "/nonexistent/path/bundle.uds.hcl",
 			wantErr: "bundle path not found",
 		},
-		// Error cases - directory issues
 		{
-			name:    "directory without bundle.uds.hcl",
+			name:    "rejects a directory without a bundle definition",
 			ref:     emptyDir,
 			wantErr: "directory does not contain bundle.uds.hcl",
 		},
 		{
-			name:    "directory with .hcl suffix but no bundle file",
+			name:    "accepts a relative path under a dot-prefixed directory",
+			ref:     dotDir,
+			wantErr: "",
+		},
+		{
+			name:    "treats a directory named bundle.uds.hcl as a directory",
 			ref:     hclSuffixDir,
 			wantErr: "directory does not contain bundle.uds.hcl",
 		},
-		// Error cases - wrong file name
 		{
-			name:    "HCL file with wrong name",
+			name:    "rejects a bundle definition file with the wrong name",
 			ref:     wrongNameFile,
 			wantErr: "expected file named 'bundle.uds.hcl'",
 		},
