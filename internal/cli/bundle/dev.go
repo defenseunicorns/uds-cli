@@ -16,6 +16,7 @@ func NewDevCommand(streams iostreams.IOStreams) *cobra.Command {
 		Long:  "Develop UDS bundles directly from a bundle definition (bundle.uds.hcl) without creating a bundle artifact",
 	}
 
+	cmd.AddCommand(NewDevLintCommand(streams))
 	cmd.AddCommand(NewDevDeployCommand(streams))
 	cmd.AddCommand(NewDevRemoveCommand(streams))
 

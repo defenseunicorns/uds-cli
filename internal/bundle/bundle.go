@@ -129,8 +129,7 @@ func (p *HCLParser) ParseBundleFile(ctx context.Context, filePath string) (*spec
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadBundleFile, filePath, err)
 	}
-	bundle, _, err := p.parseBundleContent(ctx, src, filePath, filepath.Dir(filePath))
-	return bundle, err
+	return p.ParseBundleContent(ctx, src, filePath, filepath.Dir(filePath))
 }
 
 // ParseBundleBytes parses HCL bundle content from an in-memory byte slice.
@@ -140,8 +139,7 @@ func (p *HCLParser) ParseBundleBytes(ctx context.Context, src []byte) (*spec.UDS
 	if len(src) == 0 {
 		return nil, EmptyParameterError{Name: "src"}
 	}
-	bundle, _, err := p.parseBundleContent(ctx, src, BundleFileName, "")
-	return bundle, err
+	return p.ParseBundleContent(ctx, src, BundleFileName, "")
 }
 
 // ParseAndMaterializeBundleFile reads a source bundle once, using those bytes
@@ -162,9 +160,16 @@ func (p *HCLParser) ParseAndMaterializeBundleFile(ctx context.Context, path stri
 	return bundle, materialized, nil
 }
 
-// parseBundleContent parses HCL content using a two-pass approach: first extracting
-// and evaluating locals, then decoding the full bundle with an EvalContext containing
-// those locals. filename is used only for error message attribution.
+// ParseBundleContent evaluates locals and decodes a bundle from HCL bytes.
+// filename identifies the source in diagnostics. For trusted authoring files,
+// a non-empty baseDir enables file() and resolves its relative paths.
+func (p *HCLParser) ParseBundleContent(ctx context.Context, src []byte, filename, baseDir string) (*spec.UDSBundle, error) {
+	bundle, _, err := p.parseBundleContent(ctx, src, filename, baseDir)
+	return bundle, err
+}
+
+// parseBundleContent evaluates a bundle and retains the evaluated file context
+// required to materialize file() calls for bundle artifacts.
 func (p *HCLParser) parseBundleContent(ctx context.Context, src []byte, filename, baseDir string) (*spec.UDSBundle, *evaluatedFile, error) {
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filename, hcl.Pos{Line: 1, Column: 1})
 	if hclDiagnostics.HasErrors() {
@@ -189,7 +194,7 @@ func (p *HCLParser) parseBundleContent(ctx context.Context, src []byte, filename
 	var decoded decodedBundle
 	diags := decodeStructured(hclFile, evalContext, &decoded, scope, nil)
 	if diags.HasErrors() {
-		return nil, nil, fmt.Errorf("%w from %q: %w", ErrDecodeBundle, filename, NewHCLDiagnosticError(diags))
+		return nil, nil, fmt.Errorf("%w from %q: %w", ErrDecodeBundle, filename, NewHCLDiagnosticsError(diags))
 	}
 
 	// Post-process each package to extract depends_on from Remain

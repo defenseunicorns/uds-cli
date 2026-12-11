@@ -141,17 +141,57 @@ func (e *LocalEvaluationError) Error() string {
 func (e *LocalEvaluationError) Unwrap() error { return e.Diagnostic }
 
 // HCLDiagnosticError identifies an invalid HCL expression without retaining its source or evaluation context.
+// Line and Column use HCL coordinates; Byte is the zero-based source offset.
 type HCLDiagnosticError struct {
-	Line, Column int
-	reason       string
-	cause        error
+	Line, Column, Byte int
+	reason             string
+	cause              error
 }
 
 func (e *HCLDiagnosticError) Error() string {
 	return fmt.Sprintf("%s at line %d, column %d", e.reason, e.Line, e.Column)
 }
 
+// Message returns the sanitized diagnostic without its source position.
+func (e *HCLDiagnosticError) Message() string { return e.reason }
+
 func (e *HCLDiagnosticError) Unwrap() error { return e.cause }
+
+// HCLDiagnosticsError contains multiple HCL diagnostics from one document.
+type HCLDiagnosticsError struct {
+	Diagnostics []*HCLDiagnosticError
+}
+
+// NewHCLDiagnosticsError preserves every HCL error diagnostic.
+func NewHCLDiagnosticsError(diags hcl.Diagnostics) *HCLDiagnosticsError {
+	result := &HCLDiagnosticsError{}
+	for _, diagnostic := range diags {
+		if diagnostic.Severity == hcl.DiagError {
+			result.Diagnostics = append(result.Diagnostics, NewHCLDiagnosticError(hcl.Diagnostics{diagnostic}))
+		}
+	}
+	return result
+}
+
+func (e *HCLDiagnosticsError) Error() string {
+	messages := make([]string, len(e.Diagnostics))
+	for i, diagnostic := range e.Diagnostics {
+		messages[i] = diagnostic.Error()
+	}
+	return strings.Join(messages, "\n")
+}
+
+func (e *HCLDiagnosticsError) Unwrap() []error {
+	errs := make([]error, len(e.Diagnostics))
+	for i, diagnostic := range e.Diagnostics {
+		errs[i] = diagnostic
+	}
+	return errs
+}
+
+func newHCLDiagnosticError(pos hcl.Pos, reason string, cause error) *HCLDiagnosticError {
+	return &HCLDiagnosticError{Line: pos.Line, Column: pos.Column, Byte: pos.Byte, reason: reason, cause: cause}
+}
 
 // NewHCLDiagnosticError keeps a safe category and position from the first HCL error.
 func NewHCLDiagnosticError(diags hcl.Diagnostics) *HCLDiagnosticError {
@@ -161,13 +201,13 @@ func NewHCLDiagnosticError(diags hcl.Diagnostics) *HCLDiagnosticError {
 			continue
 		}
 		if d.Subject != nil {
-			result.Line, result.Column = d.Subject.Start.Line, d.Subject.Start.Column
+			result.Line, result.Column, result.Byte = d.Subject.Start.Line, d.Subject.Start.Column, d.Subject.Start.Byte
 		}
 		switch d.Summary {
-		case "Missing required argument":
-			// HCL constructs this detail solely from the required schema attribute.
+		case "Missing required argument", "Unsupported argument", "Unsupported block type":
+			// HCL constructs these details solely from schema names and suggestions.
 			result.reason = d.Detail
-		case "Unsuitable value type", "Call to unknown function", "Invalid function argument", "Error in function call":
+		case "Unsuitable value type", "Call to unknown function", "Invalid function argument", "Error in function call", "Unsupported attribute":
 			result.reason = d.Summary
 		}
 		if call, ok := hcl.DiagnosticExtra[hclsyntax.FunctionCallDiagExtra](d); ok {
