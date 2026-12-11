@@ -42,21 +42,21 @@ func lintCLI(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func TestLintCommandChecksTemplateSyntaxWithoutEvaluation(t *testing.T) {
+func TestDevLintCommandChecksTemplateSyntaxWithoutEvaluation(t *testing.T) {
 	root := lintSource(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{ .vars.domain }}\n"), 0o600))
 
-	output, err := lintCLI(t, "bundle", "lint", root, "--architecture", "amd64")
+	output, err := lintCLI(t, "bundle", "dev", "lint", root, "--architecture", "amd64")
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
 
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{"), 0o600))
-	output, err = lintCLI(t, "bundle", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64")
+	output, err = lintCLI(t, "bundle", "dev", "lint", filepath.Join(root, "bundle.uds.hcl"), "-a", "amd64")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.Contains(t, output, "invalid values template syntax")
 }
 
-func TestLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {
+func TestDevLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {
 	root := lintSource(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("host: {{ .vars.domain }}"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "arm64.yaml"), []byte("{{"), 0o600))
@@ -66,62 +66,62 @@ func TestLintCommandExplicitConfigAndWorkingDirectory(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "domain.txt"), []byte("dev.example.test"), 0o600))
 	t.Chdir(configDir)
 
-	output, err := lintCLI(t, "bundle", "--config", "dev.hcl", "lint", root)
+	output, err := lintCLI(t, "bundle", "--config", "dev.hcl", "dev", "lint", root)
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
 
-	_, err = lintCLI(t, "bundle", "lint", root, "--config", "dev.hcl", "-a", "arm64")
+	_, err = lintCLI(t, "bundle", "dev", "lint", root, "--config", "dev.hcl", "-a", "arm64")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed, "explicit architecture overrides config")
 
-	output, err = lintCLI(t, "bundle", "lint", root, "-a", "amd64")
+	output, err = lintCLI(t, "bundle", "dev", "lint", root, "-a", "amd64")
 	require.NoError(t, err, "adjacent config is ignored and templates are not evaluated")
 	assert.Equal(t, "No issues found.\n", output)
 }
 
-func TestLintCommandDefaultsToCurrentDirectoryAndDoesNotRecurse(t *testing.T) {
+func TestDevLintCommandDefaultsToCurrentDirectoryAndDoesNotRecurse(t *testing.T) {
 	root := lintSource(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "amd64.yaml"), []byte("ok: true"), 0o600))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "nested"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "nested", "bundle.uds.hcl"), []byte("invalid"), 0o600))
 	t.Chdir(root)
-	output, err := lintCLI(t, "bundle", "lint", "-a", "amd64")
+	output, err := lintCLI(t, "bundle", "dev", "lint", "-a", "amd64")
 	require.NoError(t, err)
 	assert.Equal(t, "No issues found.\n", output)
-	output, err = lintCLI(t, "bundle", "lint", "nested")
+	output, err = lintCLI(t, "bundle", "dev", "lint", "nested")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.Contains(t, output, "nested/bundle.uds.hcl:1:")
-	_, err = lintCLI(t, "bundle", "lint", filepath.Dir(root))
+	_, err = lintCLI(t, "bundle", "dev", "lint", filepath.Dir(root))
 	require.Error(t, err, "parent must not discover the nested definition")
 }
 
-func TestLintCommandMasksSensitiveArchitecture(t *testing.T) {
+func TestDevLintCommandMasksSensitiveArchitecture(t *testing.T) {
 	root := lintSource(t)
 	config := filepath.Join(root, "selected.hcl")
 	require.NoError(t, os.WriteFile(config, []byte(`options { architecture = sensitive("config-architecture") }`), 0o600))
 
-	output, err := lintCLI(t, "bundle", "lint", root, "-a", "private-architecture", "--config", config)
+	output, err := lintCLI(t, "bundle", "dev", "lint", root, "-a", "private-architecture", "--config", config)
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.NotContains(t, output, "private-architecture")
 	assert.Contains(t, output, "***.yaml")
 
-	output, err = lintCLI(t, "bundle", "lint", root, "-a", "private-architecture")
+	output, err = lintCLI(t, "bundle", "dev", "lint", root, "-a", "private-architecture")
 	require.ErrorIs(t, err, bundlecmd.ErrLintFailed)
 	assert.Contains(t, output, "private-architecture.yaml", "sensitive values must not carry over between commands")
 }
 
-func TestLintCommandRejectsInvalidInput(t *testing.T) {
+func TestDevLintCommandRejectsInvalidInput(t *testing.T) {
 	root := lintSource(t)
 	for _, tt := range []struct {
 		name string
 		args []string
 	}{
-		{name: "empty bundle path", args: []string{"bundle", "lint", ""}},
-		{name: "multiple bundle paths", args: []string{"bundle", "lint", root, root}},
-		{name: "empty config path", args: []string{"bundle", "lint", root, "--config", ""}},
-		{name: "missing config", args: []string{"bundle", "lint", root, "--config", filepath.Join(root, "absent.hcl")}},
-		{name: "unsupported set flag", args: []string{"bundle", "lint", root, "--set", "value"}},
-		{name: "JSON output", args: []string{"bundle", "lint", root, "--output", "json"}},
-		{name: "YAML output", args: []string{"bundle", "lint", root, "--output", "yaml"}},
+		{name: "empty bundle path", args: []string{"bundle", "dev", "lint", ""}},
+		{name: "multiple bundle paths", args: []string{"bundle", "dev", "lint", root, root}},
+		{name: "empty config path", args: []string{"bundle", "dev", "lint", root, "--config", ""}},
+		{name: "missing config", args: []string{"bundle", "dev", "lint", root, "--config", filepath.Join(root, "absent.hcl")}},
+		{name: "unsupported set flag", args: []string{"bundle", "dev", "lint", root, "--set", "value"}},
+		{name: "JSON output", args: []string{"bundle", "dev", "lint", root, "--output", "json"}},
+		{name: "YAML output", args: []string{"bundle", "dev", "lint", root, "--output", "yaml"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			output, err := lintCLI(t, tt.args...)

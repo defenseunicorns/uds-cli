@@ -136,7 +136,7 @@ Create a self-contained OCI artifact from a `bundle.uds.hcl` definition.
    Check the bundle definition, adjacent defaults, package dependencies, and referenced values files before creating the artifact:
 
    ```bash
-   CLI_FEATURES=NextMode=true uds bundle lint .
+   CLI_FEATURES=NextMode=true uds bundle dev lint .
    ```
 
    Lint prints file diagnostics and returns a nonzero status when it finds errors.

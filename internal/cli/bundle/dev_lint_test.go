@@ -19,7 +19,7 @@ type lintFailWriter struct{}
 
 func (lintFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestLintReturnsOutputErrors(t *testing.T) {
+func TestDevLintReturnsOutputErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		source string
@@ -31,7 +31,7 @@ func TestLintReturnsOutputErrors(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(root, "bundle.uds.hcl"), []byte(tt.source), 0o600))
 			defaults := NewConfigResolver().Defaults()
-			o := NewLintOptions(iostreams.New(nil, lintFailWriter{}, nil))
+			o := NewDevLintOptions(iostreams.New(nil, lintFailWriter{}, nil))
 			o.BundlePath = root
 			o.Config = &bundlepkg.UDSBundleConfig{Options: &defaults}
 

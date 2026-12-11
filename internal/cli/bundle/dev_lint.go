@@ -16,8 +16,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// LintOptions holds CLI inputs for checking a saved bundle definition.
-type LintOptions struct {
+// DevLintOptions holds CLI inputs for checking a saved bundle definition.
+type DevLintOptions struct {
 	BundlePath string
 	Config     *bundlepkg.UDSBundleConfig
 	Output     string
@@ -27,14 +27,14 @@ type LintOptions struct {
 	configFlagChanged bool
 }
 
-// NewLintOptions returns options for the lint command.
-func NewLintOptions(streams iostreams.IOStreams) *LintOptions {
-	return &LintOptions{IOStreams: streams}
+// NewDevLintOptions returns options for the dev lint command.
+func NewDevLintOptions(streams iostreams.IOStreams) *DevLintOptions {
+	return &DevLintOptions{IOStreams: streams}
 }
 
-// NewLintCommand creates the single-bundle source lint command.
-func NewLintCommand(streams iostreams.IOStreams) *cobra.Command {
-	o := NewLintOptions(streams)
+// NewDevLintCommand creates the single-bundle source lint command.
+func NewDevLintCommand(streams iostreams.IOStreams) *cobra.Command {
+	o := NewDevLintOptions(streams)
 	cmd := &cobra.Command{
 		Use:   "lint [bundle-definition]",
 		Short: "Check a bundle definition and its values templates",
@@ -61,7 +61,7 @@ Lint prints text output and rejects non-text output formats.`,
 }
 
 // Complete collects CLI settings and resolves the base configuration.
-func (o *LintOptions) Complete(cmd *cobra.Command, args []string) error {
+func (o *DevLintOptions) Complete(cmd *cobra.Command, args []string) error {
 	o.BundlePath = "."
 	if len(args) > 0 {
 		o.BundlePath = args[0]
@@ -88,7 +88,7 @@ func (o *LintOptions) Complete(cmd *cobra.Command, args []string) error {
 }
 
 // Validate checks lint-specific CLI inputs.
-func (o *LintOptions) Validate() error {
+func (o *DevLintOptions) Validate() error {
 	if strings.TrimSpace(o.BundlePath) == "" {
 		return fmt.Errorf("bundle path must not be empty: %w", ErrInvalidArgument)
 	}
@@ -96,13 +96,13 @@ func (o *LintOptions) Validate() error {
 		return fmt.Errorf("--config must not be empty: %w", ErrInvalidArgument)
 	}
 	if o.Output != "text" {
-		return fmt.Errorf("--output %q is not supported by bundle lint; use text: %w", o.Output, ErrInvalidArgument)
+		return fmt.Errorf("--output %q is not supported by bundle dev lint; use text: %w", o.Output, ErrInvalidArgument)
 	}
 	return ValidateBundlePath(o.BundlePath)
 }
 
 // Run checks sources, prints their diagnostics, and returns a failure when found.
-func (o *LintOptions) Run(ctx context.Context) error {
+func (o *DevLintOptions) Run(ctx context.Context) error {
 	diagnostics, err := analysis.Lint(ctx, o.BundlePath, o.Config.Options.Architecture)
 	if err != nil {
 		return err
