@@ -11,7 +11,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -117,7 +116,7 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
 	}
 	scope := redact.FromContext(ctx)
-	funcs := hclFunctions(filepath.Dir(filePath), scope)
+	funcs := hclFunctions(sourceDir(filePath), scope)
 	evalContext, err := fileContext(hclFile, funcs, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w from %q: %w", ErrExtractLocals, filePath, err)
@@ -369,7 +368,7 @@ func ParseDefaults(ctx context.Context, path string) (Variables, map[string]bool
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
-	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	parsed, err := parseDefaultsContent(src, path, sourceDir(path), redact.FromContext(ctx))
 	if err != nil {
 		return nil, nil, err
 	}

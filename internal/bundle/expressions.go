@@ -120,7 +120,7 @@ func MaterializeDefaultsFile(ctx context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
 	scope := redact.FromContext(ctx)
-	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), scope)
+	parsed, err := parseDefaultsContent(src, path, sourceDir(path), scope)
 	if err != nil {
 		return nil, err
 	}

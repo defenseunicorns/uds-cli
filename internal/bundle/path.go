@@ -23,3 +23,17 @@ func ResolveBundlePath(ref string) string {
 	}
 	return ref
 }
+
+// sourceDir returns the directory the OS resolves for path. Unlike
+// filepath.Dir, it does not collapse ".." lexically, so "link/../x.hcl" with
+// link being a symlink resolves beside the file that is actually opened.
+func sourceDir(path string) string {
+	dir := path[:len(path)-len(filepath.Base(path))]
+	if dir == "" {
+		return "."
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Dir(path)
+}
