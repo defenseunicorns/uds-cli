@@ -189,62 +189,62 @@ func TestValidateBundlePath(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "valid HCL file",
+			name:    "accepts a bundle definition file",
 			ref:     validBundleFile,
 			wantErr: "",
 		},
 		{
-			name:    "valid directory with bundle.uds.hcl",
+			name:    "accepts a directory containing a bundle definition",
 			ref:     validDir,
 			wantErr: "",
 		},
 		{
-			name:    "empty string",
+			name:    "rejects an empty path",
 			ref:     "",
 			wantErr: "bundle file path is required",
 		},
 		{
-			name:    "OCI reference with scheme not supported",
+			name:    "rejects an OCI reference with a scheme",
 			ref:     "oci://ghcr.io/test/bundle:v1",
 			wantErr: ErrOCINotSupported.Error(),
 		},
 		{
-			name:    "OCI reference without scheme not supported",
+			name:    "rejects an OCI reference without a scheme",
 			ref:     "ghcr.io/test/bundle:v1",
 			wantErr: ErrOCINotSupported.Error(),
 		},
 		{
-			name:    "tar.zst archive that exists but not supported",
+			name:    "rejects an existing artifact when artifacts are disabled",
 			ref:     tarZstFile,
 			wantErr: "tar.zst bundles are not supported",
 		},
 		{
-			name:    "tar.zst archive path that doesn't exist but isn't supported",
+			name:    "rejects a missing artifact when artifacts are disabled",
 			ref:     "nonexistent.tar.zst",
 			wantErr: "tar.zst bundles are not supported",
 		},
 		{
-			name:    "non-existent path",
+			name:    "rejects a missing bundle definition path",
 			ref:     "/nonexistent/path/bundle.uds.hcl",
 			wantErr: "bundle path not found",
 		},
 		{
-			name:    "directory without bundle.uds.hcl",
+			name:    "rejects a directory without a bundle definition",
 			ref:     emptyDir,
 			wantErr: "directory does not contain bundle.uds.hcl",
 		},
 		{
-			name:    "relative path under a dot-directory",
+			name:    "accepts a relative path under a dot-prefixed directory",
 			ref:     dotDir,
 			wantErr: "",
 		},
 		{
-			name:    "directory with .hcl suffix but no bundle file",
+			name:    "treats a directory named bundle.uds.hcl as a directory",
 			ref:     hclSuffixDir,
 			wantErr: "directory does not contain bundle.uds.hcl",
 		},
 		{
-			name:    "HCL file with wrong name",
+			name:    "rejects a bundle definition file with the wrong name",
 			ref:     wrongNameFile,
 			wantErr: "expected file named 'bundle.uds.hcl'",
 		},
