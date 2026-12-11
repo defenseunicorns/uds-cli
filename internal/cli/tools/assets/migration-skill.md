@@ -883,7 +883,7 @@ These settings apply to the following bundle commands.
 
 ## Included documentation: docs/how-to-guides/next/create-a-bundle.mdx
 
-<!-- Source SHA256: 215d3faa7b172d790f54228dfd1ae3821d565e1ae953d2a77396b3c08559b938 -->
+<!-- Source SHA256: c20bc40fea8ed15ffa63e8a6548c8624437ceddd9315984d5b34ebdac085c749 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
