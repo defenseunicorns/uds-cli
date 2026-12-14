@@ -15,6 +15,7 @@ import (
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zarf-dev/zarf/src/api"
 )
 
 func TestRedactStandardLogsConcurrent(t *testing.T) {
@@ -58,7 +59,7 @@ func TestRedactStandardLogsRestoresAfterPanic(t *testing.T) {
 	previous := log.Writer()
 	require.Panics(t, func() {
 		redactor := backendLogRedactor{secrets: []string{"secret"}}
-		_ = redactor.Run(func() error { panic("backend failed") })
+		_ = redactor.Run(nil, api.Package{}, nil, func() error { panic("backend failed") })
 	})
 	assert.Equal(t, previous, log.Writer())
 }
@@ -73,14 +74,14 @@ func TestSensitiveLogValues(t *testing.T) {
 	}
 	ctx, scope := redact.WithScope(t.Context())
 	scope.Add("private-arch")
-	redactor := newBackendLogRedactor(ctx, cfg)
+	redactor := newBackendLogRedactor(ctx, DeployPackageOptions{Config: cfg})
 	secrets := redactor.secrets
 	require.ElementsMatch(t, []string{"private-arch", "secret", "secret-long", "true", "42"}, secrets)
 	var output bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	require.NoError(t, redactor.Run(func() error {
+	require.NoError(t, redactor.Run(nil, api.Package{}, nil, func() error {
 		log.Print("secret-long secret true 42 private-arch visible")
 		return nil
 	}))

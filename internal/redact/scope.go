@@ -7,7 +7,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -17,7 +16,7 @@ type scopeKey struct{}
 type Scope struct {
 	mu     sync.Mutex
 	values map[string]bool
-	mask   *strings.Replacer
+	mask   textReplacer
 }
 
 func WithScope(ctx context.Context) (context.Context, *Scope) {
@@ -59,7 +58,7 @@ func (s *Scope) Values() []string {
 	return slices.Collect(maps.Keys(s.values))
 }
 
-func (s *Scope) replacer() *strings.Replacer {
+func (s *Scope) replacer() textReplacer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.mask == nil && len(s.values) > 0 {

@@ -6,6 +6,8 @@ package bundle
 import (
 	"bytes"
 	"fmt"
+	"reflect"
+	"strconv"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/hashicorp/hcl/v2"
@@ -130,29 +132,40 @@ func (e decodedExpression) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnosti
 // SensitiveValues returns the scalar values of marked variables after all overrides.
 func (variables Variables) SensitiveValues(names map[string]bool) []string {
 	var secrets []string
-	var collect func(any)
-	collect = func(value any) {
-		switch v := value.(type) {
-		case Variables:
-			for _, child := range v {
-				collect(child)
-			}
-		case []any:
-			for _, child := range v {
-				collect(child)
-			}
-		case nil:
-		default:
-			// An empty search pattern would match every position in a message.
-			if text := fmt.Sprint(v); text != "" {
-				secrets = append(secrets, text)
-			}
-		}
-	}
 	for name, sensitive := range names {
 		if sensitive {
-			collect(variables[name])
+			secrets = AppendScalarValues(secrets, variables[name])
 		}
 	}
 	return secrets
+}
+
+// AppendScalarValues appends non-empty scalar leaves as rendered by templates and Flatten.
+func AppendScalarValues(dst []string, value any) []string {
+	// Go callers can supply typed collections that templates traverse directly.
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return dst
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			dst = AppendScalarValues(dst, it.Value().Interface())
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			dst = AppendScalarValues(dst, v.Index(i).Interface())
+		}
+	default:
+		text := fmt.Sprint(value)
+		if text != "" {
+			dst = append(dst, text)
+		}
+		// Templates may use scientific notation while Flatten always uses fixed point.
+		if number, ok := value.(float64); ok {
+			if fixed := strconv.FormatFloat(number, 'f', -1, 64); fixed != text {
+				dst = append(dst, fixed)
+			}
+		}
+	}
+	return dst
 }

@@ -41,6 +41,31 @@ func TestQuotedValue(t *testing.T) {
 	assert.Equal(t, `path "***"`, mask.Replace(fmt.Sprintf("path %q", value)))
 }
 
+func TestTextRules(t *testing.T) {
+	secrets := []string{"secret", ""}
+	const input = "secret SECRET c2VjcmV0"
+	assert.Equal(t, "*** SECRET c2VjcmV0", textWithRules(secrets).Replace(input))
+	assert.Equal(t, "*** *** c2VjcmV0", textWithRules(secrets, appendUppercase).Replace(input))
+	assert.Equal(t, "*** SECRET ***", textWithRules(secrets, appendBase64).Replace(input))
+	assert.Equal(t, "*** *** ***", Text(secrets).Replace(input))
+}
+
+func TestOverlappingValues(t *testing.T) {
+	mask := Text([]string{"auth=t", "TopSecret", "Secret", "ret🔑"})
+	assert.Equal(t, "***", mask.Replace("AUTH=TopSecret"))
+	assert.Equal(t, "前 *** 後", mask.Replace("前 AUTH=TopSecret🔑 後"))
+	assert.Equal(t, "******", mask.Replace("TopSecretTopSecret"))
+	assert.Equal(t, "unchanged", Text(nil).Replace("unchanged"))
+}
+
+func TestBase64Values(t *testing.T) {
+	assert.Equal(t, []string{"c2VjcmV0"}, appendBase64(nil, "secret"))
+	mask := Text([]string{"aa>bb?c"})
+	assert.Equal(t, "*** *** *** ***", mask.Replace("YWE+YmI/Yw== YWE+YmI/Yw YWE-YmI_Yw== YWE-YmI_Yw"))
+	const unmarked = "unmarked dW5tYXJrZWQ="
+	assert.Equal(t, unmarked, mask.Replace(unmarked))
+}
+
 func TestOperationKeepsLoggerAndSafeErrorIdentities(t *testing.T) {
 	streams, _, _, _ := iostreams.NewTestIOStreams()
 	var logs bytes.Buffer

@@ -5,35 +5,100 @@
 package redact
 
 import (
+	"encoding/base64"
 	"io"
-	"sort"
 	"strconv"
 	"strings"
 )
 
-// Text builds a reusable filter for non-empty values.
-func Text(secrets []string) *strings.Replacer {
+// Text masks non-empty values and their configured representations.
+func Text(secrets []string) *TextMask {
+	return textWithRules(secrets, appendGoEscaped, appendUppercase, appendBase64)
+}
+
+type textRule func(values []string, value string) []string
+
+func textWithRules(secrets []string, rules ...textRule) *TextMask {
 	var values []string
+	seen := make(map[string]bool, len(secrets))
 	for _, value := range secrets {
-		if value == "" {
+		if value == "" || seen[value] {
 			continue
 		}
+		seen[value] = true
 		values = append(values, value)
-		// Paths and other option values may be quoted in diagnostics.
-		quoted := strconv.Quote(value)
-		if escaped := quoted[1 : len(quoted)-1]; escaped != value {
-			values = append(values, escaped)
+		for _, rule := range rules {
+			values = rule(values, value)
 		}
 	}
-	// Match longer secrets first so a shared prefix does not expose their suffixes.
-	sort.Slice(values, func(i, j int) bool {
-		return len(values[i]) > len(values[j])
-	})
-	pairs := make([]string, 0, 2*len(values))
+	mask := &TextMask{byFirst: make(map[byte][]string)}
 	for _, secret := range values {
-		pairs = append(pairs, secret, "***")
+		mask.byFirst[secret[0]] = append(mask.byFirst[secret[0]], secret)
 	}
-	return strings.NewReplacer(pairs...)
+	return mask
+}
+
+// TextMask indexes sensitive values by their first byte.
+type TextMask struct {
+	byFirst map[byte][]string
+}
+
+// Replace masks each group of overlapping matches with ***.
+func (m *TextMask) Replace(text string) string {
+	if len(m.byFirst) == 0 {
+		return text
+	}
+	var out strings.Builder
+	end := 0
+	// A second secret can start inside a match and extend beyond it.
+	for i := range len(text) {
+		for _, secret := range m.byFirst[text[i]] {
+			if i+len(secret) <= end || !strings.HasPrefix(text[i:], secret) {
+				continue
+			}
+			if i >= end {
+				out.WriteString(text[end:i])
+				out.WriteString("***")
+			}
+			end = i + len(secret)
+		}
+	}
+	if end == 0 {
+		return text
+	}
+	out.WriteString(text[end:])
+	return out.String()
+}
+
+func appendGoEscaped(values []string, value string) []string {
+	// Paths and other option values may be quoted in diagnostics.
+	quoted := strconv.Quote(value)
+	if escaped := quoted[1 : len(quoted)-1]; escaped != value {
+		values = append(values, escaped)
+	}
+	return values
+}
+
+func appendUppercase(values []string, value string) []string {
+	if upper := strings.ToUpper(value); upper != value {
+		values = append(values, upper)
+	}
+	return values
+}
+
+func appendBase64(values []string, value string) []string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(value))
+	start := len(values)
+	values = append(values, encoded)
+	if strings.ContainsAny(encoded, "+/") {
+		values = append(values, base64.URLEncoding.EncodeToString([]byte(value)))
+	}
+	for _, padded := range values[start:] {
+		if raw := strings.TrimRight(padded, "="); raw != padded {
+			values = append(values, raw)
+		}
+	}
+	return values
 }
 
 type textReplacer interface{ Replace(string) string }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 )
 
 // Error masks every visible cause. Sentinels retain their errors.Is identity through masking.
@@ -55,7 +54,7 @@ func (e *MaskedError) As(target any) bool {
 	return true
 }
 
-func maskError(err error, mask *strings.Replacer) (bool, error) {
+func maskError(err error, mask textReplacer) (bool, error) {
 	text := err.Error()
 	message := mask.Replace(text)
 	changed := message != text

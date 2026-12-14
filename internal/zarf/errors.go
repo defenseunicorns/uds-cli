@@ -11,6 +11,14 @@ import (
 
 // redactError preserves cancellation identities without retaining value-derived causes.
 func redactError(err, kind error) error {
+	var masked deployError
+	if errors.Is(kind, ErrDeployPackage) && errors.As(err, &masked) {
+		return masked
+	}
+	return withCancellation(err, kind)
+}
+
+func withCancellation(err, kind error) error {
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, cause) {
 			kind = fmt.Errorf("%w: %w", kind, cause)
@@ -18,6 +26,15 @@ func redactError(err, kind error) error {
 	}
 	return kind
 }
+
+// Keep cancellation identities without repeating them in the backend diagnostic.
+type deployError struct {
+	detail string
+	cause  error
+}
+
+func (e deployError) Error() string { return ErrDeployPackage.Error() + ": " + e.detail }
+func (e deployError) Unwrap() error { return e.cause }
 
 var (
 	ErrNotImplemented               = errors.New("not yet implemented")
