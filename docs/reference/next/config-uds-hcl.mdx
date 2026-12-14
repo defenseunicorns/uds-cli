@@ -258,7 +258,7 @@ The config file is evaluated when the command reads it. It is not embedded into 
 
 ## `file()`
 
-`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory containing `config.uds.hcl`; absolute paths are used as-is. It returns the contents as a string and is useful for public keys and trusted-root JSON:
+`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory of the HCL file that is actually opened; absolute paths are used as-is. The directory is the one the operating system resolves for the path you passed, so symlinks are followed and `..` is not collapsed lexically. For example, if `link` is a symlink to `/srv/real/sub`, then the path `link/../config.uds.hcl` opens `/srv/real/config.uds.hcl` and `file("keys/cosign.pub")` reads `/srv/real/keys/cosign.pub`, not a path beside the directory that contains `link`. The same rule applies to `bundle.uds.hcl` and `defaults.uds.hcl`. It returns the contents as a string and is useful for public keys and trusted-root JSON:
 
 ```hcl
 signature_verification {

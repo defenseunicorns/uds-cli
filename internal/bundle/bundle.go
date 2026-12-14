@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
@@ -129,7 +128,7 @@ func (p *HCLParser) ParseBundleFile(ctx context.Context, filePath string) (*spec
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadBundleFile, filePath, err)
 	}
-	bundle, _, err := p.parseBundleContent(ctx, src, filePath, filepath.Dir(filePath))
+	bundle, _, err := p.parseBundleContent(ctx, src, filePath, sourceDir(filePath))
 	return bundle, err
 }
 
@@ -151,7 +150,7 @@ func (p *HCLParser) ParseAndMaterializeBundleFile(ctx context.Context, path stri
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w %q: %w", ErrReadBundleFile, path, err)
 	}
-	bundle, file, err := p.parseBundleContent(ctx, src, path, filepath.Dir(path))
+	bundle, file, err := p.parseBundleContent(ctx, src, path, sourceDir(path))
 	if err != nil {
 		return nil, nil, err
 	}
