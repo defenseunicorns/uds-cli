@@ -145,7 +145,7 @@ func TestCreate_UDSCoreStandardBundle(t *testing.T) {
 		assert.Contains(t, bundleDefinition, component, "standard should preserve upstream optional components")
 	}
 	// renovate: datasource=docker depName=ghcr.io/defenseunicorns/packages/uds/core versioning=docker
-	assert.Contains(t, bundleDefinition, "1.18.0-upstream", "standard should target the released core package tag")
+	assert.Contains(t, bundleDefinition, "1.19.0-upstream", "standard should target the released core package tag")
 }
 
 func createDefaultsBundleSource(t *testing.T) string {
@@ -227,7 +227,7 @@ func TestCreateAndDeployBetaPackage(t *testing.T) {
 	packageDir := filepath.Join(root, "pkg")
 	require.NoError(t, os.Mkdir(packageDir, 0o755))
 	outputPath := filepath.Join(root, "deployed.txt")
-	require.NoError(t, os.WriteFile(filepath.Join(packageDir, "payload.txt"), []byte("{{ .Values.message }}"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(packageDir, "payload.txt"), []byte("{{ .Values.message }}\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(packageDir, "values.yaml"), []byte("message: beta-default\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(packageDir, "zarf.yaml"), []byte(fmt.Sprintf(`apiVersion: zarf.dev/v1beta1
 kind: ZarfPackageConfig
@@ -274,5 +274,5 @@ package "beta" {
 	require.NoError(t, err)
 	deployed, err := os.ReadFile(outputPath)
 	require.NoError(t, err)
-	assert.Equal(t, "beta-configured", string(deployed))
+	assert.Equal(t, "beta-configured\n", string(deployed))
 }
