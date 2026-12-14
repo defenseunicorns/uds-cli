@@ -32,6 +32,17 @@ func (s *DeploySuite) TestDeployCommand_WithPromptFlag() {
 	s.Contains(output, "--prompt", "help output should document --prompt flag")
 }
 
+func (s *DeploySuite) TestDeployCommand_ConfigLocalsSelectArchitectureInPreview() {
+	artifact := createInspectArtifactWithName(s.T(), `"locals-preview-${sys.arch}"`)
+	configPath := testutil.TestDataPath("bundles/deploy/config-locals/config.uds.hcl")
+
+	output, err := executeCLI(s.T(), "n\n", "bundle", "deploy", artifact,
+		"--config", configPath, "--prompt", "--skip-signature-verification")
+	s.Require().NoError(err)
+	s.Regexp("bundle to deploy.*locals-preview-arm64", output)
+	s.Contains(output, "deployment cancelled")
+}
+
 func (s *DeploySuite) TestDeployCommand_PackagesFlagInHelp() {
 	output, err := executeCLI(s.T(), "", "bundle", "deploy", "--help")
 	s.Require().NoError(err, "help should succeed")

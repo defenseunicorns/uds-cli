@@ -120,41 +120,25 @@ func MaterializeDefaultsFile(ctx context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadDefaultsFile, path, err)
 	}
 	scope := redact.FromContext(ctx)
-	if _, _, err := parseDefaultsContent(src, path, filepath.Dir(path), scope); err != nil {
+	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), scope)
+	if err != nil {
 		return nil, err
 	}
-	return materializeFileCallExpressions(src, path, &hcl.EvalContext{Functions: hclFunctions(filepath.Dir(path), scope)}, nil)
+	return parsed.materialize()
 }
 
-// materializeBundleFileCalls resolves file function calls in bundle HCL source.
-func (p *HCLParser) materializeBundleFileCalls(src []byte, filename, baseDir string, scope *redact.Scope) ([]byte, error) {
-	funcs := hclFunctions(baseDir, scope)
-	hclFile, diags := hclsyntax.ParseConfig(src, filename, hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrParseHCL, filename, NewHCLDiagnosticError(diags))
-	}
-	locals, localEvalContexts, err := p.extractLocals(hclFile, funcs)
-	if err != nil {
-		return nil, fmt.Errorf("%w from %q: %w", ErrExtractLocals, filename, err)
-	}
-	localVal := cty.EmptyObjectVal
-	if len(locals) > 0 {
-		localVal = cty.ObjectVal(locals)
-	}
-	return materializeFileCallExpressions(src, filename, &hcl.EvalContext{Variables: map[string]cty.Value{"local": localVal, "sys": sysVars(p.arch)}, Functions: funcs}, localEvalContexts)
+// evaluatedFile keeps the source and bindings used to produce an artifact snapshot.
+type evaluatedFile struct {
+	file    *hcl.File
+	context *hcl.EvalContext
 }
 
-// materializeFileCallExpressions replaces file call expressions in an HCL body.
-func materializeFileCallExpressions(src []byte, filename string, evalCtx *hcl.EvalContext, localEvalContexts map[int]*hcl.EvalContext) ([]byte, error) {
-	hclFile, diags := hclsyntax.ParseConfig(src, filename, hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("%w %q: %w", ErrParseHCL, filename, NewHCLDiagnosticError(diags))
-	}
-	body, ok := hclFile.Body.(*hclsyntax.Body)
+func (f evaluatedFile) materialize() ([]byte, error) {
+	body, ok := f.file.Body.(*hclsyntax.Body)
 	if !ok {
 		return nil, ErrUnexpectedHCLBody
 	}
-	expressions := fileCallContainingExpressions(body)
+	expressions := fileCallContainingExpressions(body, f.context.Variables["local"])
 	type replacement struct {
 		start, end int
 		value      []byte
@@ -162,18 +146,14 @@ func materializeFileCallExpressions(src []byte, filename string, evalCtx *hcl.Ev
 	replacements := make([]replacement, 0, len(expressions))
 	for _, expr := range expressions {
 		r := expr.Range()
-		exprEvalCtx := evalCtx
-		if localEvalCtx, ok := localEvalContexts[r.Start.Byte]; ok {
-			exprEvalCtx = localEvalCtx
-		}
-		value, diags := expr.Value(exprEvalCtx)
+		value, diags := expr.Value(f.context)
 		if diags.HasErrors() {
-			return nil, fmt.Errorf("evaluating HCL expression containing file() in %q: %w: %w", filename, ErrEvaluateHCLExpression, NewHCLDiagnosticError(diags))
+			return nil, fmt.Errorf("evaluating HCL expression containing file() in %q: %w: %w", r.Filename, ErrEvaluateHCLExpression, NewHCLDiagnosticError(diags))
 		}
 		replacements = append(replacements, replacement{r.Start.Byte, r.End.Byte, valueTokens(value).Bytes()})
 	}
 	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start > replacements[j].start })
-	out := append([]byte(nil), src...)
+	out := append([]byte(nil), f.file.Bytes...)
 	for _, replacement := range replacements {
 		replaced := make([]byte, 0, len(out)-replacement.end+replacement.start+len(replacement.value))
 		replaced = append(replaced, out[:replacement.start]...)
@@ -217,20 +197,26 @@ func valueTokens(value cty.Value) hclwrite.Tokens {
 // fileCallContainingExpressions returns attribute expressions that contain a file()
 // call. Materializing the entire expression preserves HCL's iterator scopes and
 // lazy conditional evaluation when the expression is evaluated.
-func fileCallContainingExpressions(body *hclsyntax.Body) []hcl.Expression {
+func fileCallContainingExpressions(root *hclsyntax.Body, locals cty.Value) []hcl.Expression {
 	var expressions []hcl.Expression
-	var collect func(*hclsyntax.Body)
-	collect = func(body *hclsyntax.Body) {
-		for _, attr := range body.Attributes {
-			if functionCallRange(attr.Expr, "file") != nil {
-				expressions = append(expressions, attr.Expr)
+	var collect func(*hclsyntax.Body, bool)
+	collect = func(body *hclsyntax.Body, isLocals bool) {
+		for name, attr := range body.Attributes {
+			if functionCallRange(attr.Expr, "file") == nil {
+				continue
 			}
+			var expr hcl.Expression = attr.Expr
+			if isLocals {
+				// Capture the value already read while resolving dependencies.
+				expr = hcl.StaticExpr(locals.GetAttr(name), expr.Range())
+			}
+			expressions = append(expressions, expr)
 		}
 		for _, block := range body.Blocks {
-			collect(block.Body)
+			collect(block.Body, body == root && block.Type == "locals")
 		}
 	}
-	collect(body)
+	collect(root, false)
 	return expressions
 }
 
@@ -349,11 +335,8 @@ func topoSortLocals(sourceOrder []string, exprs map[string]hcl.Expression, deps 
 	return order, nil
 }
 
-// extractLocals extracts and evaluates locals from the given HCL file.
-// Nested objects (e.g., pkgs = { base = "core-base" }) are handled natively
-// by go-cty, producing cty.ObjectVal values that support traversal like
-// ${local.pkgs.base}.
-func (p *HCLParser) extractLocals(hclFile *hcl.File, funcs map[string]function.Function) (map[string]cty.Value, map[int]*hcl.EvalContext, error) {
+// fileContext evaluates file-scoped locals in dependency order using the supplied namespaces.
+func fileContext(hclFile *hcl.File, funcs map[string]function.Function, namespaces map[string]cty.Value) (*hcl.EvalContext, error) {
 	schema := &hcl.BodySchema{
 		Blocks: []hcl.BlockHeaderSchema{
 			{Type: "locals"},
@@ -362,22 +345,17 @@ func (p *HCLParser) extractLocals(hclFile *hcl.File, funcs map[string]function.F
 
 	content, _, diags := hclFile.Body.PartialContent(schema)
 	if diags.HasErrors() {
-		return nil, nil, &LocalsBlockError{Diagnostic: NewHCLDiagnosticError(diags)}
+		return nil, &LocalsBlockError{Diagnostic: NewHCLDiagnosticError(diags)}
 	}
 
 	exprs := make(map[string]hcl.Expression)
-	positions := make(map[string]int)
 	deps := make(map[string][]string)
 	sourceOrder := make([]string, 0)
 
 	for _, block := range content.Blocks {
-		if block.Type != "locals" {
-			continue
-		}
-
 		attrs, diags := block.Body.JustAttributes()
 		if diags.HasErrors() {
-			return nil, nil, &LocalsAttributeError{Diagnostic: NewHCLDiagnosticError(diags)}
+			return nil, &LocalsAttributeError{Diagnostic: NewHCLDiagnosticError(diags)}
 		}
 
 		// JustAttributes returns a map, so sort by source position before building sourceOrder
@@ -397,11 +375,10 @@ func (p *HCLParser) extractLocals(hclFile *hcl.File, funcs map[string]function.F
 
 			// catch already defined variables
 			if existing, exists := exprs[name]; exists {
-				return nil, nil, &DuplicateLocalError{name, existing.Range(), attr.Expr.Range()}
+				return nil, &DuplicateLocalError{name, existing.Range(), attr.Expr.Range()}
 			}
 
 			exprs[name] = attr.Expr
-			positions[name] = attr.Expr.Range().Start.Byte
 			deps[name] = localDependencies(attr.Expr)
 			sourceOrder = append(sourceOrder, name)
 		}
@@ -409,38 +386,22 @@ func (p *HCLParser) extractLocals(hclFile *hcl.File, funcs map[string]function.F
 
 	order, err := topoSortLocals(sourceOrder, exprs, deps)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	locals := make(map[string]cty.Value)
-	contexts := make(map[int]*hcl.EvalContext)
-
-	// build the local namespace
+	variables := map[string]cty.Value{"local": cty.EmptyObjectVal}
+	maps.Copy(variables, namespaces)
+	ctx := &hcl.EvalContext{Functions: funcs, Variables: variables}
 	for _, name := range order {
-		localVal := cty.EmptyObjectVal
-		if len(locals) > 0 {
-			localVal = cty.ObjectVal(maps.Clone(locals))
-		}
-
-		ctx := &hcl.EvalContext{
-			Variables: map[string]cty.Value{
-				"local": localVal,
-				"sys":   sysVars(p.arch),
-			},
-			Functions: funcs,
-		}
-
-		contexts[positions[name]] = ctx
-
 		val, diags := exprs[name].Value(ctx)
 		if diags.HasErrors() {
-			return nil, nil, &LocalEvaluationError{Name: name, Diagnostic: NewHCLDiagnosticError(diags)}
+			return nil, &LocalEvaluationError{Name: name, Diagnostic: NewHCLDiagnosticError(diags)}
 		}
-
 		locals[name] = val
+		ctx.Variables["local"] = cty.ObjectVal(locals)
 	}
-
-	return locals, contexts, nil
+	return ctx, nil
 }
 
 // decodePackageDependsOn extracts depends_on from a package's Remain body as HCL traversals.

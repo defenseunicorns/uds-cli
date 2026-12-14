@@ -38,14 +38,19 @@ locals {
 }
 `)
 
-	locals, contexts, err := (&HCLParser{}).extractLocals(hclFile, map[string]function.Function{
+	ctx, err := fileContext(hclFile, map[string]function.Function{
 		"file": newFileFunction(dir),
-	})
+	}, nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, "from a", locals["name"].AsString())
-	assert.Equal(t, "a.txt", locals["path"].AsString())
-	assert.NotEmpty(t, contexts)
+	locals := ctx.Variables["local"]
+	assert.Equal(t, "from a", locals.GetAttr("name").AsString())
+	assert.Equal(t, "a.txt", locals.GetAttr("path").AsString())
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), filesystem.PrivateFileMode))
+	materialized, err := (evaluatedFile{file: hclFile, context: ctx}).materialize()
+	require.NoError(t, err)
+	assert.Contains(t, string(materialized), `name = "from a"`)
 }
 
 func TestExtractLocalsSupportsMultiLevelDependencyChain(t *testing.T) {
@@ -61,16 +66,16 @@ locals {
 }
 `)
 
-	locals, contexts, err := (&HCLParser{}).extractLocals(hclFile, map[string]function.Function{
+	ctx, err := fileContext(hclFile, map[string]function.Function{
 		"file": newFileFunction(dir),
-	})
+	}, nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, "from a", locals["name"].AsString())
-	assert.Equal(t, "a.txt", locals["path"].AsString())
-	assert.Equal(t, "a.txt", locals["dir"].AsString())
-	assert.Equal(t, "a", locals["filename"].AsString())
-	assert.NotEmpty(t, contexts)
+	locals := ctx.Variables["local"]
+	assert.Equal(t, "from a", locals.GetAttr("name").AsString())
+	assert.Equal(t, "a.txt", locals.GetAttr("path").AsString())
+	assert.Equal(t, "a.txt", locals.GetAttr("dir").AsString())
+	assert.Equal(t, "a", locals.GetAttr("filename").AsString())
 }
 
 func TestExtractLocalsIndexStyleReference(t *testing.T) {
@@ -86,14 +91,14 @@ locals {
 }
 `)
 
-	locals, contexts, err := (&HCLParser{}).extractLocals(hclFile, map[string]function.Function{
+	ctx, err := fileContext(hclFile, map[string]function.Function{
 		"file": newFileFunction(dir),
-	})
+	}, nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, "from a", locals["name"].AsString())
-	assert.Equal(t, "a.txt", locals["path"].AsString())
-	assert.NotEmpty(t, contexts)
+	locals := ctx.Variables["local"]
+	assert.Equal(t, "from a", locals.GetAttr("name").AsString())
+	assert.Equal(t, "a.txt", locals.GetAttr("path").AsString())
 }
 
 func TestExtractLocalsCatchesCircularDependencyChain(t *testing.T) {
@@ -104,7 +109,7 @@ locals {
 }
 `)
 
-	_, _, err := (&HCLParser{}).extractLocals(hclFile, nil)
+	_, err := fileContext(hclFile, nil, nil)
 
 	var cyclicErr *CyclicLocalDependencyError
 	require.ErrorAs(t, err, &cyclicErr)
@@ -118,7 +123,7 @@ locals {
 }
 `)
 
-	_, _, err := (&HCLParser{}).extractLocals(hclFile, nil)
+	_, err := fileContext(hclFile, nil, nil)
 	var undefinedErr *UndefinedLocalDependencyError
 	require.ErrorAs(t, err, &undefinedErr)
 	assert.Equal(t, "missing", undefinedErr.Name)
@@ -135,7 +140,7 @@ locals {
 }
 `)
 
-	_, _, err := (&HCLParser{}).extractLocals(hclFile, nil)
+	_, err := fileContext(hclFile, nil, nil)
 
 	var duplicateErr *DuplicateLocalError
 	require.ErrorAs(t, err, &duplicateErr)
@@ -155,9 +160,9 @@ locals {
 }
 `)
 
-	_, _, err := (&HCLParser{}).extractLocals(hclFile, map[string]function.Function{
+	_, err := fileContext(hclFile, map[string]function.Function{
 		"file": newFileFunction(dir),
-	})
+	}, nil)
 	var evaluateErr *LocalEvaluationError
 	require.ErrorAs(t, err, &evaluateErr)
 	assert.Equal(t, "name", evaluateErr.Name)
@@ -173,7 +178,7 @@ locals {
 }
 `)
 
-	_, _, err := (&HCLParser{}).extractLocals(hclFile, nil)
+	_, err := fileContext(hclFile, nil, nil)
 
 	var cyclicErr *CyclicLocalDependencyError
 	require.ErrorAs(t, err, &cyclicErr)
