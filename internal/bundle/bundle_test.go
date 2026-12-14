@@ -1316,6 +1316,51 @@ variables = {
 	nested, ok := cfg.Variables["nested"].(Variables)
 	require.True(t, ok)
 	assert.Equal(t, "value: from file", nested["rendered"])
+
+	t.Chdir(dir)
+	cfg, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), filepath.Base(configPath))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Options)
+	assert.Equal(t, "from file", cfg.Options.TmpDir)
+}
+
+func TestParseBundleConfig_FileFunctionWithSymlinkBeforeParent(t *testing.T) {
+	dir := t.TempDir()
+	actualDir := filepath.Join(dir, "actual")
+	nestedDir := filepath.Join(actualDir, "nested")
+	require.NoError(t, os.MkdirAll(nestedDir, 0o700))
+	require.NoError(t, os.Symlink(nestedDir, filepath.Join(dir, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "level.txt"), []byte("debug"), filesystem.PrivateFileMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, "level.txt"), []byte("info"), filesystem.PrivateFileMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, "config.uds.hcl"), []byte(`options { log_level = file("level.txt") }`), filesystem.PrivateFileMode))
+	t.Chdir(dir)
+	configPath := filepath.FromSlash("link/../config.uds.hcl")
+
+	cfg, err := NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Options)
+	assert.Equal(t, "info", cfg.Options.LogLevel)
+
+	const configDirName = "config-dir"
+	require.NoError(t, os.Mkdir(filepath.Join(actualDir, configDirName), filesystem.PrivateDirectoryMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, configDirName, configDirName), []byte(`options {}`), filesystem.PrivateFileMode))
+	trailingSeparatorPath := filepath.FromSlash("link/../" + configDirName + "/")
+	_, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), trailingSeparatorPath)
+	require.ErrorIs(t, err, ErrReadConfigFile)
+	assert.Contains(t, err.Error(), trailingSeparatorPath)
+
+	for _, missingPath := range []string{
+		filepath.FromSlash("link/../missing.uds.hcl"),
+		filepath.FromSlash("link/../missing-parent/missing.uds.hcl"),
+	} {
+		_, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), missingPath)
+		require.ErrorIs(t, err, ErrReadConfigFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, "open", pathErr.Op)
+		assert.Equal(t, missingPath, pathErr.Path)
+	}
 }
 
 func TestFileScopedLocals(t *testing.T) {

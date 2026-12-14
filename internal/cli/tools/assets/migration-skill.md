@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 0823571cec26832147cb52514c6e7c8156594eaa6759ffcf682aa965f57207ef -->
+<!-- Source SHA256: 4724089086269ad4c5981f8804c3303188eab13cc22e3e193635e41c0edf8252 -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -851,7 +851,7 @@ The config file is evaluated when the command reads it. It is not embedded into 
 
 ## `file()`
 
-`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory containing `config.uds.hcl`; absolute paths are used as-is. It returns the contents as a string and is useful for public keys and trusted-root JSON:
+`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory containing `config.uds.hcl`. Absolute paths are used as-is. If the config path contains a symlink followed by `..`, UDS follows the symlink before moving to its parent directory. It returns the contents as a string and is useful for public keys and trusted-root JSON:
 
 ```hcl
 signature_verification {
