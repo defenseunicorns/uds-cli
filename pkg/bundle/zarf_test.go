@@ -17,6 +17,7 @@ import (
 	"time"
 
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	internalzarf "github.com/defenseunicorns/uds-cli/internal/zarf"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/zarf-dev/zarf/src/api"
@@ -111,6 +112,20 @@ func TestDeployWithSourceRejectsResumeWithoutPreparedSource(t *testing.T) {
 	})
 
 	require.ErrorIs(t, err, ErrResumeSourceNotPrepared)
+}
+
+func TestParallelHookInspectionsShareScope(t *testing.T) {
+	ctx, scope := redact.WithScope(t.Context())
+	for _, path := range []string{"one.tar.zst", "two.tar.zst"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			// Inspect registers the archive path before rejecting the missing config.
+			_, err := Inspect(ctx, InspectOptions{Source: path})
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			assert.Contains(t, scope.Values(), path)
+			assert.Equal(t, "***", scope.Replace(path))
+		})
+	}
 }
 
 func TestPackageDeployHookReceivesBundleDirectory(t *testing.T) {

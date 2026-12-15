@@ -7,14 +7,13 @@ import (
 	"context"
 	"io"
 	"log"
-	"maps"
-	"slices"
 	"strings"
 	"sync"
 
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/zarf-dev/zarf/src/api"
+	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Legacy built-in templates expose cluster credentials.
 )
 
 // backendLogRedactor snapshots marked values before deployment hooks can change them.
@@ -30,7 +29,7 @@ func (r backendLogRedactor) Run(marks map[string]bool, pkg api.Package, override
 			r.secrets = append(r.secrets, values...)
 		}
 	}
-	unknown := hasSensitiveActionOutputs(pkg)
+	unknown := hasRuntimeSecrets(pkg)
 	for _, variable := range pkg.Variables { //nolint:staticcheck // v1alpha1 packages can mark their own variables sensitive.
 		if !variable.Sensitive {
 			continue
@@ -64,11 +63,24 @@ func (r backendLogRedactor) Run(marks map[string]bool, pkg api.Package, override
 	return nil
 }
 
-// Zarf stores action outputs in a private runtime map.
-func hasSensitiveActionOutputs(pkg api.Package) bool {
+// Zarf retains cluster state from the first component that requires it.
+func hasRuntimeSecrets(pkg api.Package) bool {
+	legacy := pkg.GetAPIVersion() == v1alpha1.APIVersion
+	hasState := false
 	for _, component := range pkg.Components {
+		hasState = hasState || component.RequiresCluster()
+		if hasState && len(component.StateAccess) > 0 {
+			return true
+		}
+		builtins := legacy && hasState
+		if builtins && (len(component.Charts) > 0 || len(component.Manifests) > 0 || len(component.Files) > 0) {
+			return true
+		}
 		a := component.Actions.OnDeploy
 		for _, phase := range [][]api.Action{a.Before, a.After, a.OnSuccess, a.OnFailure} { //nolint:staticcheck // v1alpha1 supports after actions.
+			if builtins && len(phase) > 0 {
+				return true
+			}
 			for _, action := range phase {
 				for _, variable := range action.SetVariables { //nolint:staticcheck // v1alpha1 action outputs.
 					if variable.Sensitive {
@@ -85,9 +97,9 @@ func hasSensitiveActionOutputs(pkg api.Package) bool {
 // An atomic count alone cannot prevent overlapping calls from replacing each other.
 var standardLogRedaction struct {
 	sync.Mutex
-	active  int
-	writer  io.Writer
-	secrets map[string]struct{}
+	active int
+	writer io.Writer
+	scope  *redact.Scope
 }
 
 // redactStandardLogs retains overlapping calls' secrets until the last call finishes.
@@ -99,18 +111,12 @@ func redactStandardLogs(secrets []string) func() {
 	defer standardLogRedaction.Unlock()
 	if standardLogRedaction.active == 0 {
 		standardLogRedaction.writer = log.Writer()
-		standardLogRedaction.secrets = make(map[string]struct{})
+		standardLogRedaction.scope = redact.Text(secrets)
+		log.SetOutput(redact.Writer(standardLogRedaction.writer, standardLogRedaction.scope))
+	} else {
+		standardLogRedaction.scope.Add(secrets...)
 	}
 	standardLogRedaction.active++
-	previous := len(standardLogRedaction.secrets)
-	for _, secret := range secrets {
-		standardLogRedaction.secrets[secret] = struct{}{}
-	}
-	// Write must not take our mutex: log holds its output lock while calling it,
-	// and SetOutput takes that same lock while we hold this mutex.
-	if len(standardLogRedaction.secrets) != previous {
-		log.SetOutput(redact.Writer(standardLogRedaction.writer, redact.Text(slices.Collect(maps.Keys(standardLogRedaction.secrets)))))
-	}
 	return func() {
 		standardLogRedaction.Lock()
 		defer standardLogRedaction.Unlock()
@@ -118,7 +124,7 @@ func redactStandardLogs(secrets []string) func() {
 		if standardLogRedaction.active == 0 {
 			log.SetOutput(standardLogRedaction.writer)
 			standardLogRedaction.writer = nil
-			standardLogRedaction.secrets = nil
+			standardLogRedaction.scope = nil
 		}
 	}
 }

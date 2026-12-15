@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 5758ed813dcafc25bed3a3d444126ceda95f11ca33b576a83f1834290e8f9679 -->
+<!-- Source SHA256: 2d4eb897933134121c684aecf260754d5ac37d056c426fe90ba5592c7e870e82 -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -822,7 +822,7 @@ exampleCredential: {{ printf "%q" .vars.registry.example_credential }}
 
 Deployment errors normally include Zarf's failure message and can expose unmarked values. Use `sensitive()` to mask credentials. UDS also honors `sensitive: true` on Zarf v1alpha1 package variables. UDS replaces marked values and their uppercase, Go-escaped, Base64, and hexadecimal forms with `***` in errors and standard logs. Partial values and other transformations can remain visible. Artifact defaults remain plaintext.
 
-If a package declares a sensitive file variable or a sensitive deployment action output, UDS omits Zarf's error details for that package. Standard logs can still expose file contents and action outputs unknown to UDS.
+UDS omits Zarf's error details for packages with sensitive file variables or sensitive deployment action outputs. It also omits details when templates can access cluster credentials through `stateAccess` or v1alpha1 built-ins. Standard logs can still expose values unknown to UDS.
 
 Each deployment masks its own errors. Concurrent deployments share the standard log filter until all sensitive backend calls finish. The filter can mask unrelated logs. Do not reconfigure global logging during deployment.
 

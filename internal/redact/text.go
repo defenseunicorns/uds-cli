@@ -31,6 +31,8 @@ func textWithRules(secrets []string, rules ...textRule) *Scope {
 
 // Replace masks each group of overlapping matches with ***.
 func (s *Scope) Replace(text string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if len(s.byFirst) == 0 {
 		return text
 	}

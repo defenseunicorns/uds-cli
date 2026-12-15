@@ -6,6 +6,7 @@ package bundle
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strconv"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
@@ -141,36 +142,14 @@ func (variables Variables) SensitiveValues(names map[string]bool) []string {
 
 // AppendScalarValues appends non-empty scalar leaves as rendered by templates and Flatten.
 func AppendScalarValues(dst []string, value any) []string {
-	switch v := value.(type) {
-	case nil:
+	// Go callers can supply typed collections that templates traverse directly.
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
 		return dst
-	case Variables:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case map[string]any:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case []any:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case map[string]string:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case []string:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case []map[string]string:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
-		}
-	case map[string][]string:
-		for _, child := range v {
-			dst = AppendScalarValues(dst, child)
+	case reflect.Map, reflect.Slice, reflect.Array:
+		for _, child := range v.Seq2() {
+			dst = AppendScalarValues(dst, child.Interface())
 		}
 	default:
 		text := fmt.Sprint(value)
