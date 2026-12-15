@@ -6,53 +6,39 @@ package redact
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"strconv"
 	"strings"
 )
 
 // Text masks non-empty values and their configured representations.
-func Text(secrets []string) *TextMask {
-	return textWithRules(secrets, appendGoEscaped, appendUppercase, appendBase64)
+func Text(secrets []string) *Scope {
+	return textWithRules(secrets, appendGoEscaped, appendUppercase, appendBase64, appendHex)
 }
 
 type textRule func(values []string, value string) []string
 
-func textWithRules(secrets []string, rules ...textRule) *TextMask {
-	var values []string
-	seen := make(map[string]bool, len(secrets))
-	for _, value := range secrets {
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		values = append(values, value)
-		for _, rule := range rules {
-			values = rule(values, value)
-		}
+func textWithRules(secrets []string, rules ...textRule) *Scope {
+	s := &Scope{
+		values:  make(map[string]struct{}, len(secrets)),
+		byFirst: make(map[byte][]string),
+		rules:   rules,
 	}
-	mask := &TextMask{byFirst: make(map[byte][]string)}
-	for _, secret := range values {
-		mask.byFirst[secret[0]] = append(mask.byFirst[secret[0]], secret)
-	}
-	return mask
-}
-
-// TextMask indexes sensitive values by their first byte.
-type TextMask struct {
-	byFirst map[byte][]string
+	s.Add(secrets...)
+	return s
 }
 
 // Replace masks each group of overlapping matches with ***.
-func (m *TextMask) Replace(text string) string {
-	if len(m.byFirst) == 0 {
+func (s *Scope) Replace(text string) string {
+	if len(s.byFirst) == 0 {
 		return text
 	}
 	var out strings.Builder
 	end := 0
 	// A second secret can start inside a match and extend beyond it.
 	for i := range len(text) {
-		for _, secret := range m.byFirst[text[i]] {
+		for _, secret := range s.byFirst[text[i]] {
 			if i+len(secret) <= end || !strings.HasPrefix(text[i:], secret) {
 				continue
 			}
@@ -84,6 +70,11 @@ func appendUppercase(values []string, value string) []string {
 		values = append(values, upper)
 	}
 	return values
+}
+
+func appendHex(values []string, value string) []string {
+	encoded := hex.EncodeToString([]byte(value))
+	return appendUppercase(append(values, encoded), encoded)
 }
 
 func appendBase64(values []string, value string) []string {

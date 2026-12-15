@@ -5,8 +5,8 @@ package zarf
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-
 	"log"
 	"strings"
 	"testing"
@@ -91,6 +91,68 @@ func TestSensitiveLogValues(t *testing.T) {
 	// Empty scopes leave the writer alone.
 	redactStandardLogs(nil)()
 	assert.Same(t, &output, log.Writer())
+}
+
+func TestSensitiveOverrides(t *testing.T) {
+	pkg := api.Package{Variables: []api.InteractiveVariable{{ //nolint:staticcheck // Test v1alpha1 variable overrides.
+		Variable: api.Variable{Name: "TOKEN", Sensitive: true}, Default: "unused",
+	}}}
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	for _, overrides := range []map[string]string{
+		{"token": "lower"},
+		{"TOKEN": "upper", "ToKeN": "mixed"},
+	} {
+		output.Reset()
+		err := backendLogRedactor{}.Run(nil, pkg, overrides, func() error {
+			log.Print(overrides, " unused")
+			return fmt.Errorf("%v unused", overrides)
+		})
+		require.ErrorIs(t, err, ErrDeployPackage)
+		for _, text := range []string{err.Error(), output.String()} {
+			assert.Contains(t, text, "unused")
+			for _, secret := range overrides {
+				assert.NotContains(t, text, secret)
+			}
+		}
+	}
+}
+
+func TestUnknownSensitiveValues(t *testing.T) {
+	token := api.Variable{Name: "TOKEN", Sensitive: true}
+	actions := []api.Action{{SetVariables: []api.Variable{token}}}
+	for _, tc := range []struct {
+		name      string
+		actions   api.ActionSet
+		variables []api.InteractiveVariable
+	}{
+		{name: "generated", actions: api.ActionSet{Before: actions}},
+		{
+			name:      "overwritten",
+			actions:   api.ActionSet{After: actions}, //nolint:staticcheck // Test v1alpha1 after actions.
+			variables: []api.InteractiveVariable{{Variable: token, Default: "initial"}},
+		},
+		{name: "success", actions: api.ActionSet{OnSuccess: actions}},
+		{name: "failure", actions: api.ActionSet{OnFailure: actions}},
+		{name: "file", variables: []api.InteractiveVariable{{
+			Variable: api.Variable{Name: "TOKEN", Sensitive: true, Type: api.FileVariableType}, Default: "token.txt",
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := api.Package{
+				Variables:  tc.variables, //nolint:staticcheck // Test v1alpha1 defaults and file variables.
+				Components: []api.Component{{Actions: api.ComponentActions{OnDeploy: tc.actions}}},
+			}
+			err := backendLogRedactor{}.Run(nil, pkg, nil, func() error {
+				return fmt.Errorf("runtime-secret: %w", context.DeadlineExceeded)
+			})
+			require.ErrorIs(t, err, ErrDeployPackage)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assertRedactedErrorTree(t, err, "runtime-secret")
+		})
+	}
 }
 
 func TestOverlappingIdenticalSecretsReuseFilter(t *testing.T) {

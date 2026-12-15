@@ -395,7 +395,7 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 		return deploy(ctx, pkgLayout, &deployOpts, opts.IsPartial)
 	})
 	if err != nil {
-		return fmt.Errorf("package %q: %w", pkg.Name, redactError(err, ErrDeployPackage))
+		return fmt.Errorf("package %q: %w", pkg.Name, err)
 	}
 
 	if err := hooks.PostDeploy(ctx, pkg); err != nil {

@@ -30,26 +30,55 @@ func (r backendLogRedactor) Run(marks map[string]bool, pkg api.Package, override
 			r.secrets = append(r.secrets, values...)
 		}
 	}
+	unknown := hasSensitiveActionOutputs(pkg)
 	for _, variable := range pkg.Variables { //nolint:staticcheck // v1alpha1 packages can mark their own variables sensitive.
 		if !variable.Sensitive {
 			continue
 		}
-		value, ok := overrides[strings.ToUpper(variable.Name)]
-		if !ok {
-			value = variable.Default
+		// Zarf reads file contents during templating, after we build the mask.
+		unknown = unknown || variable.Type == api.FileVariableType
+		name := strings.ToUpper(variable.Name)
+		matched := false
+		// Zarf uppercases each key. Case collisions can resolve in either order.
+		for key, value := range overrides {
+			if strings.ToUpper(key) == name {
+				matched = true
+				r.secrets = append(r.secrets, value)
+			}
 		}
-		if value != "" {
-			r.secrets = append(r.secrets, value)
+		if !matched && variable.Default != "" {
+			r.secrets = append(r.secrets, variable.Default)
 		}
 	}
 	defer redactStandardLogs(r.secrets)()
 	if err := deploy(); err != nil {
+		cause := redactError(err, ErrDeployPackage)
+		if unknown {
+			return cause
+		}
 		return deployError{
 			detail: redact.Text(r.secrets).Replace(err.Error()),
-			cause:  withCancellation(err, ErrDeployPackage),
+			cause:  cause,
 		}
 	}
 	return nil
+}
+
+// Zarf stores action outputs in a private runtime map.
+func hasSensitiveActionOutputs(pkg api.Package) bool {
+	for _, component := range pkg.Components {
+		a := component.Actions.OnDeploy
+		for _, phase := range [][]api.Action{a.Before, a.After, a.OnSuccess, a.OnFailure} { //nolint:staticcheck // v1alpha1 supports after actions.
+			for _, action := range phase {
+				for _, variable := range action.SetVariables { //nolint:staticcheck // v1alpha1 action outputs.
+					if variable.Sensitive {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Registration must update the saved writer, secrets, and global output together.

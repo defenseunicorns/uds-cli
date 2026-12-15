@@ -11,10 +11,6 @@ import (
 
 // redactError preserves cancellation identities without retaining value-derived causes.
 func redactError(err, kind error) error {
-	var masked deployError
-	if errors.Is(kind, ErrDeployPackage) && errors.As(err, &masked) {
-		return masked
-	}
 	return withCancellation(err, kind)
 }
 

@@ -58,6 +58,12 @@ func TestOverlappingValues(t *testing.T) {
 	assert.Equal(t, "unchanged", Text(nil).Replace("unchanged"))
 }
 
+func TestHexValues(t *testing.T) {
+	mask := Text([]string{"token", "", "token"})
+	assert.Equal(t, "*** *** 7075626c6963", mask.Replace("746f6b656e 746F6B656E 7075626c6963"))
+	assert.Equal(t, []string{"3132"}, appendHex(nil, "12"))
+}
+
 func TestBase64Values(t *testing.T) {
 	assert.Equal(t, []string{"c2VjcmV0"}, appendBase64(nil, "secret"))
 	mask := Text([]string{"aa>bb?c"})
