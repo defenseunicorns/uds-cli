@@ -106,6 +106,7 @@ Follow relevant ADRs before design or implementation work.
 
 Keep user, contributor, and design docs synchronized with code changes.
 
+- When adding or removing a Next command, update the [Next command tables](docs/reference/next-mode.mdx#cli-commands).
 - If you change user-visible behavior, CLI flags, command output, bundle semantics, examples, or workflows, update `docs/` or generated CLI docs.
 - If you change setup, tasks, hooks, tests, release flow, or another contributor workflow, update `CONTRIBUTING.md` and/or `README.md`.
 - If you change generated docs, run the corresponding docs generation or docs test task when practical.
