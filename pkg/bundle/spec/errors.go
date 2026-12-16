@@ -13,6 +13,8 @@ var (
 	ErrBundleAPIVersionRequired = errors.New("uds.bundle_api_version is required")
 	// ErrMetadataNameRequired occurs when a bundle omits metadata.name.
 	ErrMetadataNameRequired = errors.New("metadata.name is required")
+	// ErrInvalidValuesSchemaPath occurs when metadata.values.schema does not name the adjacent values.schema.json file.
+	ErrInvalidValuesSchemaPath = errors.New("metadata.values.schema must be values.schema.json")
 	// ErrPackagesRequired occurs when a bundle contains no packages.
 	ErrPackagesRequired = errors.New("at least one package is required")
 )

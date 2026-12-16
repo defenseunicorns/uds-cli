@@ -31,6 +31,7 @@ var (
 	ErrUnexpectedHCLBody          = errors.New("unexpected HCL body type")
 	ErrFileFunctionUnavailable    = errors.New("file function is unavailable")
 	ErrReadDefaultsFile           = errors.New("cannot read defaults file")
+	ErrReadValuesSchemaFile       = errors.New("cannot read values schema file")
 	ErrExtractLocals              = errors.New("failed to extract locals")
 	ErrEvaluateHCLExpression      = errors.New("failed to evaluate HCL expression")
 	ErrReadPackageDependencies    = errors.New("failed to read depends_on")

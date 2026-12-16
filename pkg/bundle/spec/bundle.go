@@ -20,6 +20,12 @@ type Metadata struct {
 	Name        string
 	Description string
 	Version     string
+	Values      Values
+}
+
+// Values configures the use of a values schema.
+type Values struct {
+	Schema string
 }
 
 // Package represents a Zarf package entry in a bundle.

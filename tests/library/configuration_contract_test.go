@@ -54,6 +54,52 @@ func TestDeployValidatesMergedVariables(t *testing.T) {
 	require.NotErrorIs(t, err, stop)
 }
 
+func TestDeployUsesDeclaredValuesSchema(t *testing.T) {
+	const schema = `{"type":"object","required":["replicas"],"properties":{"replicas":{"type":"integer","minimum":1}}}`
+	stop := errors.New("stopped before package deployment")
+
+	for _, tt := range []struct {
+		name          string
+		schemaRef     string
+		variables     bundle.Variables
+		schemaMissing bool
+		wantErr       error
+	}{
+		{name: "valid variables", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 2}, wantErr: stop},
+		{name: "invalid variables", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 0}, wantErr: bundle.ErrInvalidConfig},
+		{name: "schema must be adjacent", schemaRef: "schemas/values.schema.json", variables: bundle.Variables{"replicas": 2}, wantErr: spec.ErrInvalidValuesSchemaPath},
+		{name: "schema file is missing", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 2}, schemaMissing: true, wantErr: bundle.ErrDeployBundle},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bundlePath := filepath.Join(dir, "bundle.uds.hcl")
+			definition := []byte(`
+uds { bundle_api_version = "uds.dev/v1alpha1" }
+metadata {
+  name = "schema-test"
+  values { schema = "` + tt.schemaRef + `" }
+}
+package "app" { source = "unused.tar.zst" }
+`)
+			require.NoError(t, os.WriteFile(bundlePath, definition, 0o600))
+			if !tt.schemaMissing {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "values.schema.json"), []byte(schema), 0o600))
+			}
+
+			config := libraryFixtureConfig(t)
+			config.Variables = tt.variables
+			_, err := bundle.Deploy(t.Context(), &bundle.DeploySource{BundlePath: bundlePath}, bundle.DeployOptions{
+				Config: config,
+				BundleDeployHooks: bundle.BundleDeployHooks{PreDeploy: func(context.Context, *spec.UDSBundle, *bundle.DeployOptions) error {
+					return stop
+				}},
+			})
+			require.ErrorIs(t, err, bundle.ErrDeployBundle)
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestValidateBundleValuesSchema(t *testing.T) {
 	schema := []byte(`{
 		"$schema": "http://json-schema.org/draft-07/schema#",

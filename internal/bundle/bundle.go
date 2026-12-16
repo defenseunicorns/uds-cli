@@ -30,9 +30,13 @@ type decodedUDSBlock struct {
 	BundleAPIVersion string `hcl:"bundle_api_version"`
 }
 type decodedMetadata struct {
-	Name        string `hcl:"name"`
-	Description string `hcl:"description,optional"`
-	Version     string `hcl:"version,optional"`
+	Name        string         `hcl:"name"`
+	Description string         `hcl:"description,optional"`
+	Version     string         `hcl:"version,optional"`
+	Values      *decodedValues `hcl:"values,block"`
+}
+type decodedValues struct {
+	Schema string `hcl:"schema,optional"`
 }
 type decodedPackage struct {
 	Name                  string `hcl:"name,label"`
@@ -84,6 +88,10 @@ type Parser interface {
 }
 
 func (b *decodedBundle) toSpec() *spec.UDSBundle {
+	metadata := spec.Metadata{Name: b.Metadata.Name, Description: b.Metadata.Description, Version: b.Metadata.Version}
+	if b.Metadata.Values != nil {
+		metadata.Values.Schema = b.Metadata.Values.Schema
+	}
 	packages := make([]spec.Package, len(b.Packages))
 	for i, pkg := range b.Packages {
 		dependsOn := make([]spec.PackageRef, len(pkg.DependsOn))
@@ -92,7 +100,7 @@ func (b *decodedBundle) toSpec() *spec.UDSBundle {
 		}
 		packages[i] = spec.Package{Name: pkg.Name, Source: pkg.Source, Namespace: pkg.Namespace, DependsOn: dependsOn, ValuesFiles: append([]string(nil), pkg.ValuesFiles...), OptionalComponents: append([]string(nil), pkg.OptionalComponents...), SignatureVerification: toSpecSignatureVerification(pkg.SignatureVerification)}
 	}
-	return &spec.UDSBundle{UDS: spec.UDSBlock{BundleAPIVersion: b.UDS.BundleAPIVersion}, Metadata: spec.Metadata{Name: b.Metadata.Name, Description: b.Metadata.Description, Version: b.Metadata.Version}, Packages: packages}
+	return &spec.UDSBundle{UDS: spec.UDSBlock{BundleAPIVersion: b.UDS.BundleAPIVersion}, Metadata: metadata, Packages: packages}
 }
 
 func toSpecSignatureVerification(verification *decodedPackageSignatureVerification) *spec.PackageSignatureVerification {
