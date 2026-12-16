@@ -215,9 +215,9 @@ Only `uds package mod` commands require [enabling `PackageMod` alongside `NextMo
 | `uds tools migrate-bundle skill` | — | `NextMode` | Print [Legacy-to-Next migration instructions](/cli/how-to-guides/migrate-legacy-to-next-with-ai/) for a coding agent or save them to a new file with `-o`. |
 | `uds tools zarf <command>` | `uds tools z` | `NextMode` | Run Zarf commands such as `version` or `package list`. |
 | `uds zarf <command>` | `uds z` | `NextMode` | Hidden entry point for Zarf callbacks. Use this path for vendored tools such as `uds zarf tools kubectl`. |
-| `uds package mod disassemble <source> <output-dir>` | — | `NextMode`, `PackageMod` | Extract a complete Zarf package into an [editable worktree](/cli/how-to-guides/next/disassemble-zarf-package/). |
-| `uds package mod diff <source-dir>` | — | `NextMode`, `PackageMod` | Compare local edits with the disassembly baseline offline. The report can include sensitive deleted text. |
-| `uds package mod reassemble <source-dir>` | — | `NextMode`, `PackageMod` | Rebuild the edited package. The original signature no longer applies. |
+| `uds package mod disassemble <source> <output-dir>` | — | `NextMode`, `PackageMod` | [alpha] Extract a complete Zarf package into an [editable worktree](/cli/how-to-guides/next/disassemble-zarf-package/). |
+| `uds package mod diff <source-dir>` | — | `NextMode`, `PackageMod` | [alpha] Compare local edits with the disassembly baseline offline. The report can include sensitive deleted text. |
+| `uds package mod reassemble <source-dir>` | — | `NextMode`, `PackageMod` | [alpha] Rebuild the edited package. The original signature no longer applies. |
 
 ### Global bundle flags
 

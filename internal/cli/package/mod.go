@@ -16,7 +16,7 @@ import (
 func NewModCommand(streams iostreams.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mod",
-		Short: "Modify Zarf packages",
+		Short: "[alpha] Modify Zarf packages",
 	}
 
 	cmd.PersistentFlags().Bool("plain-http", false, "allow plain HTTP when a registry does not support HTTPS")

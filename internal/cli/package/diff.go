@@ -22,8 +22,8 @@ func NewDiffCommand(streams iostreams.IOStreams) *cobra.Command {
 	var noColor bool
 	cmd := &cobra.Command{
 		Use:   "diff <source-dir>",
-		Short: "Report changes against the disassembled package baseline",
-		Long: "Report local source changes without the original package or network access. " +
+		Short: "[alpha] Report changes against the disassembled package baseline",
+		Long: "[alpha] Report local source changes without the original package or network access. " +
 			"The report can include sensitive baseline text, including deleted content. " +
 			"Both clean and changed reports return success.",
 		Args: cobra.ExactArgs(1),
