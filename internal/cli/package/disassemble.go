@@ -40,7 +40,7 @@ func NewDisassembleCommand(streams iostreams.IOStreams) *cobra.Command {
 func newDisassembleCommand(o *DisassembleOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "disassemble <source> <output-dir>",
-		Short: "Convert a Zarf package into rebuildable offline source",
+		Short: "[alpha] Convert a Zarf package into rebuildable offline source",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Complete(cmd, args); err != nil {

@@ -22,7 +22,7 @@ tasks:
       - cmd: mkdir -p build
       - task: get-versions
       - task: build-args
-      - cmd: go build -ldflags="${BUILD_ARGS}" -o build/uds ./cmd/uds
+      - cmd: go build -tags=disable_grpc_modules -ldflags="${BUILD_ARGS}" -o build/uds ./cmd/uds
 
   - name: lint
     description: run repository lint checks
@@ -133,28 +133,28 @@ tasks:
     actions:
       - task: get-versions
       - task: build-args
-      - cmd: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${BUILD_ARGS}" -o build/uds ./cmd/uds
+      - cmd: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags=disable_grpc_modules -ldflags="${BUILD_ARGS}" -o build/uds ./cmd/uds
 
   - name: build-cli-linux-arm
     description: build the CLI for Linux ARM64
     actions:
       - task: get-versions
       - task: build-args
-      - cmd: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${BUILD_ARGS}" -o build/uds-arm ./cmd/uds
+      - cmd: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags=disable_grpc_modules -ldflags="${BUILD_ARGS}" -o build/uds-arm ./cmd/uds
 
   - name: build-cli-mac-intel
     description: build the CLI for Mac Intel
     actions:
       - task: get-versions
       - task: build-args
-      - cmd: GOOS=darwin GOARCH=amd64 go build -ldflags="${BUILD_ARGS}" -o build/uds-mac-intel ./cmd/uds
+      - cmd: GOOS=darwin GOARCH=amd64 go build -tags=disable_grpc_modules -ldflags="${BUILD_ARGS}" -o build/uds-mac-intel ./cmd/uds
 
   - name: build-cli-mac-apple
     description: build the CLI for Mac Apple
     actions:
       - task: get-versions
       - task: build-args
-      - cmd: GOOS=darwin GOARCH=arm64 go build -ldflags="${BUILD_ARGS}" -o build/uds-mac-apple ./cmd/uds
+      - cmd: GOOS=darwin GOARCH=arm64 go build -tags=disable_grpc_modules -ldflags="${BUILD_ARGS}" -o build/uds-mac-apple ./cmd/uds
 
   - name: build-goreleaser
     description: build the CLI using goreleaser

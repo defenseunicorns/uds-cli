@@ -1,62 +1,25 @@
+// Copyright 2026 Defense Unicorns
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Defense-Unicorns-Commercial
+
+// Package credhelper provides the subset of the Alibaba ACR helper API imported by Cosign.
 package credhelper
 
 import (
-	"errors"
-	"fmt"
 	"io"
 
 	"github.com/docker/docker-credential-helpers/credentials"
-	"github.com/mozillazg/docker-credential-acr-helper/pkg/acr"
-	"github.com/mozillazg/docker-credential-acr-helper/pkg/version"
-	"github.com/sirupsen/logrus"
 )
 
-var errNotImplemented = errors.New("not implemented")
+// ACRHelper does not perform cloud credential discovery.
+type ACRHelper struct{}
 
-type ACRHelper struct {
-	client *acr.Client
-	logger *logrus.Logger
-}
+// NewACRHelper returns a helper that has no credentials.
+func NewACRHelper() *ACRHelper { return &ACRHelper{} }
 
-func init() {
-	acr.UserAgent = version.UserAgent()
-}
+// WithLoggerOut returns the helper unchanged because it does not perform credential lookups.
+func (h *ACRHelper) WithLoggerOut(io.Writer) *ACRHelper { return h }
 
-func NewACRHelper() *ACRHelper {
-	client, _ := acr.NewClient(nil)
-	return &ACRHelper{
-		client: client,
-		logger: logrus.StandardLogger(),
-	}
-}
-
-func (a *ACRHelper) WithLoggerOut(w io.Writer) *ACRHelper {
-	logger := logrus.New()
-	logger.Out = w
-	a.logger = logger
-	return a
-}
-
-func (a *ACRHelper) Get(serverURL string) (string, string, error) {
-	cred, err := a.client.GetCredentials(serverURL, a.logger)
-	if err != nil {
-		a.logger.WithField("name", version.ProjectName).
-			WithField("serverURL", serverURL).
-			WithError(err).Error("get credentials failed")
-		return "", "", fmt.Errorf("%s: get credentials for %q failed: %s",
-			version.ProjectName, serverURL, err)
-	}
-	return cred.UserName, cred.Password, nil
-}
-
-func (a *ACRHelper) Add(creds *credentials.Credentials) error {
-	return errNotImplemented
-}
-
-func (a *ACRHelper) Delete(serverURL string) error {
-	return errNotImplemented
-}
-
-func (a *ACRHelper) List() (map[string]string, error) {
-	return nil, errNotImplemented
+// Get reports that no credentials are available.
+func (*ACRHelper) Get(string) (string, string, error) {
+	return "", "", credentials.NewErrCredentialsNotFound()
 }
