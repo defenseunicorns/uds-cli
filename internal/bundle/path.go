@@ -4,8 +4,10 @@
 package bundle
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ResolveValuesFilePath joins relative values paths to the bundle directory.
@@ -31,4 +33,24 @@ func ResolveBundlePath(ref string) string {
 		return filepath.Join(ref, BundleFileName)
 	}
 	return ref
+}
+
+func resolveConfigPath(path string) (string, error) {
+	rawDir, name := filepath.Split(path)
+	if name == "" || !strings.Contains(filepath.ToSlash(rawDir), "/../") {
+		return path, nil
+	}
+	// Check traversal permissions on the original path before resolving its directory.
+	_, err := os.Stat(path)
+	if err == nil {
+		rawDir, err = filepath.EvalSymlinks(rawDir)
+	}
+	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return "", &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return filepath.Join(rawDir, name), nil
 }

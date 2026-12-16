@@ -108,8 +108,16 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 	if filePath == "" {
 		return nil, EmptyParameterError{Name: "filePath"}
 	}
-	src, err := os.ReadFile(filePath)
+	configPath, err := resolveConfigPath(filePath)
 	if err != nil {
+		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
+	}
+	src, err := os.ReadFile(configPath)
+	if err != nil {
+		var pathErr *os.PathError
+		if configPath != filePath && errors.As(err, &pathErr) {
+			err = &os.PathError{Op: pathErr.Op, Path: filePath, Err: pathErr.Err}
+		}
 		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
 	}
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
@@ -117,7 +125,7 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
 	}
 	scope := redact.FromContext(ctx)
-	funcs := hclFunctions(filepath.Dir(filePath), scope)
+	funcs := hclFunctions(filepath.Dir(configPath), scope)
 	evalContext, err := fileContext(hclFile, funcs, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w from %q: %w", ErrExtractLocals, filePath, err)
