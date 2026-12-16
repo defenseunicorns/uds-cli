@@ -5,12 +5,14 @@ package zarf
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
-	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Legacy built-in templates expose cluster credentials.
@@ -138,9 +140,86 @@ func newBackendLogRedactor(ctx context.Context, opts DeployPackageOptions) backe
 		r.prepared = make(map[string][]string, len(cfg.Variables))
 		for name, value := range cfg.Variables {
 			if !cfg.SensitiveVariables[name] {
-				r.prepared[name] = bundleinternal.AppendScalarValues(nil, value)
+				r.prepared[name] = collect(nil, value)
 			}
 		}
 	}
 	return r
+}
+
+func collect(dst []string, value any) []string {
+	rv, ok := value.(reflect.Value)
+	if !ok {
+		rv = reflect.ValueOf(value)
+	}
+
+	switch rv.Kind() {
+	case reflect.Invalid, reflect.Chan, reflect.Func:
+		// Channels and functions are not scalar values to redact.
+		return dst
+
+	case reflect.Pointer:
+		// Dereference pointers.
+		if rv.IsNil() {
+			return dst
+		}
+		return collect(dst, rv.Elem())
+
+	case reflect.Interface:
+		// Resolve interfaces to concrete types.
+		if rv.IsNil() {
+			return dst
+		}
+		return collect(dst, rv.Elem())
+
+	case reflect.Map, reflect.Slice, reflect.Array:
+		for _, v := range rv.Seq2() {
+			dst = collect(dst, v)
+		}
+		return dst
+
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		// Render integers in base 10.
+		if text := strconv.FormatInt(rv.Int(), 10); text != "" {
+			return append(dst, text)
+		}
+		return dst
+
+	case reflect.Uint, reflect.Uint8,
+		reflect.Uint16, reflect.Uint32,
+		reflect.Uint64, reflect.Uintptr:
+		// Render unsigned integers in base 10.
+		text := strconv.FormatUint(rv.Uint(), 10)
+		if text != "" {
+			dst = append(dst, text)
+		}
+		return dst
+
+	case reflect.Float32, reflect.Float64:
+		// Render floats in scientific notation.
+		text := fmt.Sprint(rv.Interface())
+		if text != "" {
+			dst = append(dst, text)
+		}
+
+		// Also render floats in fixed-point notation.
+		if v := strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits()); v != "" && v != text {
+			dst = append(dst, v)
+		}
+		return dst
+
+	case reflect.String:
+		if text := rv.String(); text != "" {
+			dst = append(dst, text)
+		}
+		return dst
+
+	default:
+		if rv.CanInterface() {
+			if text := fmt.Sprint(rv.Interface()); text != "" {
+				return append(dst, text)
+			}
+		}
+		return dst
+	}
 }
