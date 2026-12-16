@@ -20,7 +20,7 @@ locals {
   // renovate: datasource=docker depName=ghcr.io/defenseunicorns/packages/uds-k3d versioning=docker
   k3d_version   = "0.21.7-airgap"
   // renovate: datasource=docker depName=ghcr.io/zarf-dev/packages/init versioning=docker
-  init_version  = "v1.1.0"
+  init_version  = "v1.1.1"
 }
 
 package "uds_k3d_dev" {
