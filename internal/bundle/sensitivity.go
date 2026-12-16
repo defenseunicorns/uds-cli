@@ -6,6 +6,7 @@ package bundle
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strconv"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
@@ -133,14 +134,29 @@ func (variables Variables) SensitiveValues(names map[string]bool) []string {
 	secrets := make([]string, 0, len(names))
 	for name, sensitive := range names {
 		if sensitive {
-			secrets = appendScalarValues(secrets, variables[name])
+			secrets = appendSensitiveValues(secrets, variables[name])
 		}
 	}
 	return secrets
 }
 
-// appendScalarValues appends non-empty scalar leaves as rendered by templates
-// and Flatten.
+// Go callers can supply typed collections that templates traverse before deployment.
+func appendSensitiveValues(dst []string, value any) []string {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return dst
+	case reflect.Map, reflect.Slice, reflect.Array:
+		for _, child := range v.Seq2() {
+			dst = appendSensitiveValues(dst, child.Interface())
+		}
+		return dst
+	default:
+		return appendScalarValues(dst, value)
+	}
+}
+
+// appendScalarValues appends non-empty renderings of one scalar for templates and Flatten.
 //
 // Currently, [int], [float64], [string], and [bool] are handled explicitly. All
 // other types are formatted with [fmt.Sprint].
@@ -170,7 +186,9 @@ func appendScalarValues(dst []string, value any) []string {
 		return append(dst, "false")
 
 	default:
-		// Nop; we don't support scalars here.
+		if text := fmt.Sprint(v); text != "" {
+			dst = append(dst, text)
+		}
 		return dst
 	}
 }
