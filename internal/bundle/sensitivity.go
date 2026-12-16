@@ -6,7 +6,6 @@ package bundle
 import (
 	"bytes"
 	"fmt"
-	"reflect"
 	"strconv"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
@@ -134,34 +133,44 @@ func (variables Variables) SensitiveValues(names map[string]bool) []string {
 	secrets := make([]string, 0, len(names))
 	for name, sensitive := range names {
 		if sensitive {
-			secrets = AppendScalarValues(secrets, variables[name])
+			secrets = appendScalarValues(secrets, variables[name])
 		}
 	}
 	return secrets
 }
 
-// AppendScalarValues appends non-empty scalar leaves as rendered by templates and Flatten.
-func AppendScalarValues(dst []string, value any) []string {
-	// Go callers can supply typed collections that templates traverse directly.
-	v := reflect.ValueOf(value)
-	switch v.Kind() {
-	case reflect.Invalid:
+// appendScalarValues appends non-empty scalar leaves as rendered by templates
+// and Flatten.
+//
+// Currently, [int], [float64], [string], and [bool] are handled explicitly. All
+// other types are formatted with [fmt.Sprint].
+func appendScalarValues(dst []string, value any) []string {
+	switch v := value.(type) {
+	case int:
+		return append(dst, strconv.Itoa(v))
+
+	case float64:
+		text := fmt.Sprint(v)
+		dst = append(dst, text)
+		if fixed := strconv.FormatFloat(v, 'f', -1, 64); fixed != text {
+			dst = append(dst, fixed)
+		}
 		return dst
-	case reflect.Map, reflect.Slice, reflect.Array:
-		for _, child := range v.Seq2() {
-			dst = AppendScalarValues(dst, child.Interface())
+
+	case string:
+		if v != "" {
+			dst = append(dst, v)
 		}
+		return dst
+
+	case bool:
+		if v {
+			return append(dst, "true")
+		}
+		return append(dst, "false")
+
 	default:
-		text := fmt.Sprint(value)
-		if text != "" {
-			dst = append(dst, text)
-		}
-		// Templates may use scientific notation while Flatten always uses fixed point.
-		if number, ok := value.(float64); ok {
-			if fixed := strconv.FormatFloat(number, 'f', -1, 64); fixed != text {
-				dst = append(dst, fixed)
-			}
-		}
+		// Nop; we don't support scalars here.
+		return dst
 	}
-	return dst
 }

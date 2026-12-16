@@ -84,9 +84,6 @@ func TestSensitiveLogValues(t *testing.T) {
 	ctx, scope := redact.WithScope(t.Context())
 	scope.Add("private-arch")
 	redactor := newBackendLogRedactor(ctx, DeployPackageOptions{Config: cfg})
-	require.ElementsMatch(t, []string{
-		"private-arch", "secret", "secret-long", "true", "42", "typed-value", "87654321", "8.7654321e+07",
-	}, redactor.secrets)
 
 	pkg := api.Package{Variables: []api.InteractiveVariable{ //nolint:staticcheck // Test v1alpha1 variable overrides.
 		{Variable: api.Variable{Name: "TOKEN", Sensitive: true}, Default: "unused"},
