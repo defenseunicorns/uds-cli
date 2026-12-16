@@ -54,6 +54,12 @@ var (
 )
 
 var (
+	errInvalidValuesSchemaJSON          = errors.New("decoding values schema: expected one valid JSON document")
+	errUnsupportedValuesSchemaDraft     = errors.New("values schema $schema must declare JSON Schema draft-07")
+	errUnsupportedValuesSchemaReference = errors.New("unsupported reference keyword in bundle values schema")
+)
+
+var (
 	_ error = (*EmptyParameterError)(nil)
 	_ error = (*LocalsBlockError)(nil)
 	_ error = (*LocalsAttributeError)(nil)

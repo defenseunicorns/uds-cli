@@ -19,6 +19,87 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeployValidatesMergedVariables(t *testing.T) {
+	ctx := t.Context()
+	schema := []byte(`{"type":"object","required":["replicas"],"properties":{"replicas":{"type":"integer","minimum":1}}}`)
+	invalid := bundle.Variables{"replicas": 0}
+	require.ErrorIs(t, bundle.ValidateAgainstValuesSchema(ctx, schema, invalid), bundle.ErrInvalidConfig)
+
+	defaults := filepath.Join(t.TempDir(), "defaults.uds.hcl")
+	require.NoError(t, os.WriteFile(defaults, []byte(`variables = { replicas = 2 }`), 0o600))
+	source := &bundle.DeploySource{
+		DefaultsPath: defaults,
+		ValuesSchema: schema,
+		Bundle: &spec.UDSBundle{
+			UDS:      spec.UDSBlock{BundleAPIVersion: "uds.dev/v1alpha1"},
+			Metadata: spec.Metadata{Name: "schema-test"},
+			Packages: []spec.Package{{Name: "app", Source: "unused.tar.zst"}},
+		},
+	}
+	stop := errors.New("stopped before package deployment")
+	opts := bundle.DeployOptions{
+		Config: libraryFixtureConfig(t),
+		BundleDeployHooks: bundle.BundleDeployHooks{PreDeploy: func(context.Context, *spec.UDSBundle, *bundle.DeployOptions) error {
+			return stop
+		}},
+	}
+
+	_, err := bundle.Deploy(ctx, source, opts)
+	require.ErrorIs(t, err, stop)
+
+	opts.Config.Variables = invalid
+	_, err = bundle.Deploy(ctx, source, opts)
+	require.ErrorIs(t, err, bundle.ErrDeployBundle)
+	require.ErrorIs(t, err, bundle.ErrInvalidConfig)
+	require.NotErrorIs(t, err, stop)
+}
+
+func TestValidateBundleValuesSchema(t *testing.T) {
+	schema := []byte(`{
+		"$schema": "http://json-schema.org/draft-07/schema#",
+		"type": "object",
+		"required": ["replicas"],
+		"properties": {
+			"replicas": {"type": "integer", "minimum": 1, "maximum": 5},
+			"log_level": {"enum": ["info", "debug"]},
+			"tolerations": {
+				"type": "array",
+				"items": {"type": "object", "properties": {"key": {"type": "string"}}}
+			}
+		}
+	}`)
+
+	for _, tt := range []struct {
+		name      string
+		variables bundle.Variables
+		wantError string
+	}{
+		{name: "minimum and omitted optional values", variables: bundle.Variables{"replicas": 1}},
+		{name: "maximum and nested object", variables: bundle.Variables{
+			"replicas": 5, "log_level": "debug",
+			"tolerations": []any{map[string]any{"key": "dedicated", "operator": "Exists"}},
+		}},
+		{name: "required value missing", variables: bundle.Variables{}, wantError: "replicas is required"},
+		{name: "below minimum", variables: bundle.Variables{"replicas": 0}, wantError: "replicas"},
+		{name: "above maximum", variables: bundle.Variables{"replicas": 6}, wantError: "replicas"},
+		{name: "string instead of integer", variables: bundle.Variables{"replicas": "3"}, wantError: "replicas"},
+		{name: "unknown enum value", variables: bundle.Variables{"replicas": 3, "log_level": "trace"}, wantError: "log_level"},
+		{name: "invalid nested key", variables: bundle.Variables{
+			"replicas": 3, "tolerations": []any{map[string]any{"key": true}},
+		}, wantError: "tolerations.0.key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := bundle.ValidateAgainstValuesSchema(t.Context(), schema, tt.variables)
+			if tt.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, bundle.ErrInvalidConfig)
+			require.ErrorContains(t, err, tt.wantError)
+		})
+	}
+}
+
 func TestConfigurationReachesPublicPackageHooks(t *testing.T) {
 	source := preparedLibrarySource(t)
 	source.DefaultsPath = ""
