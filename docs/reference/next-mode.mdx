@@ -80,7 +80,7 @@ UDS CLI Next mode is planned to become the default in beta. Legacy mode will be 
 
 ## Current capabilities
 
-UDS CLI Next mode currently supports the core bundle flows needed to exercise HCL bundles and artifact-based deployment:
+See [CLI commands](#cli-commands) for bundle workflows, UDS Core monitoring, package modification, tasks, and tools.
 
 | Capability | Current support |
 | --- | --- |
@@ -93,8 +93,8 @@ UDS CLI Next mode currently supports the core bundle flows needed to exercise HC
 | Package verification | Verify package signatures when configured by the bundle definition |
 | Bundle signing | Create signed bundles when signing options are configured, or unsigned bundles for local alpha workflows |
 | Bundle signature verification | Verify signed bundle artifacts during deploy, with an explicit skip flag available for unsigned local artifacts |
-| Package modification | Disassemble and reassemble complete Zarf packages with the additional `PackageMod` feature flag |
-| Retained Legacy commands | Non-bundle commands that are still needed during migration remain available in Next mode |
+| Package modification | Disassemble Zarf packages, review changes, and reassemble them with the additional `PackageMod` feature flag |
+| Task runner | Run tasks from `tasks.yaml` with `uds run` |
 
 ## Enabling UDS CLI Next mode
 
@@ -139,7 +139,7 @@ metadata {
 }
 
 package "uds_k3d_dev" {
-  source = "oci://ghcr.io/defenseunicorns/packages/uds-k3d:0.21.6"
+  source = "oci://ghcr.io/defenseunicorns/packages/uds-k3d:0.21.7"
   signature_verification { verify = false }
 }
 
@@ -190,22 +190,34 @@ Next mode supports `locals` and `file(path)` in its HCL files. See the [`bundle.
 
 ## CLI commands
 
-Use these commands to create, inspect, transfer, deploy, and manage Next-mode bundle artifacts.
+Only `uds package mod` commands require [enabling `PackageMod` alongside `NextMode`](#enabling-uds-cli-next-mode).
 
-| Command | Description |
-| --- | --- |
-| `uds bundle create [directory]` | Create a bundle artifact from a directory containing `bundle.uds.hcl`. |
-| `uds bundle inspect <bundle-reference>` | Display metadata and packages from a local `.tar.zst` or OCI bundle artifact. |
-| `uds bundle push <bundle-tarball> <oci-reference>` | Push a bundle artifact to an OCI registry. |
-| `uds bundle pull <ref>` | Pull a bundle artifact from an OCI registry. |
-| `uds bundle dev deploy [path]` | Deploy directly from a bundle definition or its directory. Defaults to the current directory. |
-| `uds bundle deploy <artifact>` | Deploy a created local `.tar.zst` or OCI bundle artifact. |
-| `uds bundle dev remove [path]` | Remove directly from a bundle definition or its directory. Defaults to the current directory. |
-| `uds bundle remove <artifact>` | Remove using a created local `.tar.zst` or OCI bundle artifact. |
-| `uds bundle sign <bundle-artifact>` | Sign a created bundle artifact. |
-| `uds bundle verify <bundle-artifact>` | Verify a created bundle artifact signature. |
-| `uds bundle reconfigure <source> --defaults <defaults-file>` | Reconfigure bundle defaults from a local artifact or OCI reference and produce a derivative artifact. |
-| `uds tools clear-cache` | Clear Next bundle OCI cache content. |
+| Command | Aliases | Required feature flags | Description |
+| --- | --- | --- | --- |
+| `uds help [command]` | — | `NextMode` | Show help for the CLI or a command. |
+| `uds version` | — | `NextMode` | Print the CLI version, Git commit, and build date. |
+| `uds completion <shell>` | — | `NextMode` | Generate a completion script for `bash`, `fish`, `powershell`, or `zsh`. |
+| `uds run [task]` | `uds r` | `NextMode` | Run a [UDS Runner task](/cli/how-to-guides/use-uds-runner/) from `tasks.yaml`. Use `--list-all` to list tasks. |
+| `uds core operator monitor [stream]` | — | `NextMode` | Show operator and policy events. Filter by `policies`, `operator`, `allowed`, `denied`, `failed`, or `mutated`. Use `--follow` to stream new events. |
+| `uds bundle create [directory]` | — | `NextMode` | Create a bundle artifact from a directory containing `bundle.uds.hcl`. |
+| `uds bundle dev lint [bundle-definition]` | — | `NextMode` | Check bundle source files without building or deploying the bundle. Defaults to the current directory. |
+| `uds bundle inspect <bundle-reference>` | — | `NextMode` | Display metadata and packages from a local `.tar.zst` or OCI bundle artifact. |
+| `uds bundle push <bundle-tarball> <oci-reference>` | — | `NextMode` | Push a bundle artifact to an OCI registry. |
+| `uds bundle pull <ref>` | — | `NextMode` | Pull a bundle artifact from an OCI registry. |
+| `uds bundle dev deploy [path]` | — | `NextMode` | Deploy directly from a bundle definition or its directory. Defaults to the current directory. |
+| `uds bundle deploy <artifact>` | — | `NextMode` | Deploy a created local `.tar.zst` or OCI bundle artifact. |
+| `uds bundle dev remove [path]` | — | `NextMode` | Remove directly from a bundle definition or its directory. Defaults to the current directory. |
+| `uds bundle remove <artifact>` | — | `NextMode` | Remove using a created local `.tar.zst` or OCI bundle artifact. |
+| `uds bundle sign <bundle-artifact>` | — | `NextMode` | Sign a created bundle artifact. |
+| `uds bundle verify <bundle-artifact>` | — | `NextMode` | Verify a created bundle artifact signature. |
+| `uds bundle reconfigure <source> --defaults <defaults-file>` | — | `NextMode` | Reconfigure bundle defaults from a local artifact or OCI reference and produce a derivative artifact. |
+| `uds tools clear-cache` | — | `NextMode` | Clear Next bundle OCI cache content. |
+| `uds tools migrate-bundle skill` | — | `NextMode` | Print [Legacy-to-Next migration instructions](/cli/how-to-guides/migrate-legacy-to-next-with-ai/) for a coding agent or save them to a new file with `-o`. |
+| `uds tools zarf <command>` | `uds tools z` | `NextMode` | Run Zarf commands such as `version` or `package list`. |
+| `uds zarf <command>` | `uds z` | `NextMode` | Hidden entry point for Zarf callbacks. Use this path for vendored tools such as `uds zarf tools kubectl`. |
+| `uds package mod disassemble <source> <output-dir>` | — | `NextMode`, `PackageMod` | [alpha] Extract a complete Zarf package into an [editable worktree](/cli/how-to-guides/next/disassemble-zarf-package/). |
+| `uds package mod diff <source-dir>` | — | `NextMode`, `PackageMod` | [alpha] Compare local edits with the disassembly baseline offline. The report can include sensitive deleted text. |
+| `uds package mod reassemble <source-dir>` | — | `NextMode`, `PackageMod` | [alpha] Rebuild the edited package. The original signature no longer applies. |
 
 ### Global bundle flags
 

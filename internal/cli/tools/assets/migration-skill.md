@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 0823571cec26832147cb52514c6e7c8156594eaa6759ffcf682aa965f57207ef -->
+<!-- Source SHA256: 4724089086269ad4c5981f8804c3303188eab13cc22e3e193635e41c0edf8252 -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -851,7 +851,7 @@ The config file is evaluated when the command reads it. It is not embedded into 
 
 ## `file()`
 
-`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory containing `config.uds.hcl`; absolute paths are used as-is. It returns the contents as a string and is useful for public keys and trusted-root JSON:
+`file(path)` reads a regular UTF-8 file. Relative paths are resolved from the directory containing `config.uds.hcl`. Absolute paths are used as-is. If the config path contains a symlink followed by `..`, UDS follows the symlink before moving to its parent directory. It returns the contents as a string and is useful for public keys and trusted-root JSON:
 
 ```hcl
 signature_verification {
@@ -883,7 +883,7 @@ These settings apply to the following bundle commands.
 
 ## Included documentation: docs/how-to-guides/next/create-a-bundle.mdx
 
-<!-- Source SHA256: 3a73f31394777f4b772712ad5d13b753af2f91dff45a60e9053e5e29404223f9 -->
+<!-- Source SHA256: c20bc40fea8ed15ffa63e8a6548c8624437ceddd9315984d5b34ebdac085c749 -->
 
 import { Steps } from '@astrojs/starlight/components';
 
@@ -893,6 +893,7 @@ Create a self-contained OCI artifact from a `bundle.uds.hcl` definition.
 
 - Define package sources and dependencies.
 - Add package values and bundle defaults.
+- Lint the bundle source.
 - Create a signed artifact or an unsigned local test artifact.
 
 ## Prerequisites
@@ -1010,7 +1011,20 @@ Create a self-contained OCI artifact from a `bundle.uds.hcl` definition.
 
     Use `file(path)` for UTF-8 text files. Paths resolve relative to the HCL file.
 
-3. **Create the artifact**
+3. **Lint the bundle source**
+
+   Check the bundle definition, adjacent defaults, package dependencies, and referenced values files before creating the artifact:
+
+   ```bash
+   CLI_FEATURES=NextMode=true uds bundle dev lint .
+   ```
+
+   Lint prints file diagnostics and returns a nonzero status when it finds errors.
+
+   > [!NOTE]
+   > Lint checks values files for valid Go-template syntax but does not execute the templates or require deploy-time variables to be defined.
+
+4. **Create the artifact**
 
    Create a signed artifact using a local Cosign key:
 

@@ -24,7 +24,7 @@ import (
 
 func TestParseBundleFileReportsDiagnosticPosition(t *testing.T) {
 	parser := NewHCLParser("", iostreams.IOStreams{})
-	_, _, err := parser.parseBundleContent(t.Context(), []byte("not valid HCL {"), "bundle.uds.hcl", "")
+	_, err := parser.ParseBundleContent(t.Context(), []byte("not valid HCL {"), BundleFileName, "")
 
 	require.ErrorIs(t, err, ErrParseHCL)
 	var diag *HCLDiagnosticError
@@ -39,6 +39,30 @@ func TestParseBundleFileRejectsEmptyPath(t *testing.T) {
 	var parameterErr EmptyParameterError
 	require.ErrorAs(t, err, &parameterErr)
 	assert.Equal(t, "filePath", parameterErr.Name)
+}
+
+func TestParseSavedFileSnapshots(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "shared.txt"), []byte("snapshot"), 0o600))
+	bundlePath := filepath.Join(root, "bundle.uds.hcl")
+	defaultsPath := filepath.Join(root, "defaults.uds.hcl")
+	for _, path := range []string{bundlePath, defaultsPath} {
+		require.NoError(t, os.WriteFile(path, []byte("changed on disk {"), 0o600))
+	}
+
+	parser := NewHCLParser("", iostreams.IOStreams{})
+	definition, err := parser.ParseBundleContent(t.Context(), []byte(`
+uds { bundle_api_version = "uds.dev/v1alpha1" }
+metadata { name = file("shared.txt") }
+package "app" { source = "./app.tar.zst" }
+`), bundlePath, root)
+	require.NoError(t, err)
+	assert.Equal(t, "snapshot", definition.Metadata.Name)
+
+	src := []byte(`variables = { domain = file("shared.txt") }`)
+	defaults, _, err := ParseDefaultsFileContent(t.Context(), defaultsPath, src)
+	require.NoError(t, err)
+	assert.Equal(t, Variables{"domain": "snapshot"}, defaults)
 }
 
 func TestParseBundleFile_SpecCompliant(t *testing.T) {
@@ -1292,6 +1316,51 @@ variables = {
 	nested, ok := cfg.Variables["nested"].(Variables)
 	require.True(t, ok)
 	assert.Equal(t, "value: from file", nested["rendered"])
+
+	t.Chdir(dir)
+	cfg, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), filepath.Base(configPath))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Options)
+	assert.Equal(t, "from file", cfg.Options.TmpDir)
+}
+
+func TestParseBundleConfig_FileFunctionWithSymlinkBeforeParent(t *testing.T) {
+	dir := t.TempDir()
+	actualDir := filepath.Join(dir, "actual")
+	nestedDir := filepath.Join(actualDir, "nested")
+	require.NoError(t, os.MkdirAll(nestedDir, 0o700))
+	require.NoError(t, os.Symlink(nestedDir, filepath.Join(dir, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "level.txt"), []byte("debug"), filesystem.PrivateFileMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, "level.txt"), []byte("info"), filesystem.PrivateFileMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, "config.uds.hcl"), []byte(`options { log_level = file("level.txt") }`), filesystem.PrivateFileMode))
+	t.Chdir(dir)
+	configPath := filepath.FromSlash("link/../config.uds.hcl")
+
+	cfg, err := NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Options)
+	assert.Equal(t, "info", cfg.Options.LogLevel)
+
+	const configDirName = "config-dir"
+	require.NoError(t, os.Mkdir(filepath.Join(actualDir, configDirName), filesystem.PrivateDirectoryMode))
+	require.NoError(t, os.WriteFile(filepath.Join(actualDir, configDirName, configDirName), []byte(`options {}`), filesystem.PrivateFileMode))
+	trailingSeparatorPath := filepath.FromSlash("link/../" + configDirName + "/")
+	_, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), trailingSeparatorPath)
+	require.ErrorIs(t, err, ErrReadConfigFile)
+	assert.Contains(t, err.Error(), trailingSeparatorPath)
+
+	for _, missingPath := range []string{
+		filepath.FromSlash("link/../missing.uds.hcl"),
+		filepath.FromSlash("link/../missing-parent/missing.uds.hcl"),
+	} {
+		_, err = NewHCLParser("", iostreams.IOStreams{}).ParseBundleConfig(t.Context(), missingPath)
+		require.ErrorIs(t, err, ErrReadConfigFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, "open", pathErr.Op)
+		assert.Equal(t, missingPath, pathErr.Path)
+	}
 }
 
 func TestFileScopedLocals(t *testing.T) {
