@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/hashicorp/hcl/v2"
@@ -111,7 +112,6 @@ func (p *HCLParser) ParseBundleConfig(ctx context.Context, filePath string) (*UD
 	if err != nil {
 		return nil, fmt.Errorf("%w %q: %w", ErrReadConfigFile, filePath, err)
 	}
-
 	hclFile, hclDiagnostics := hclsyntax.ParseConfig(src, filePath, hcl.Pos{Line: 1, Column: 1})
 	if hclDiagnostics.HasErrors() {
 		return nil, fmt.Errorf("%w %q: %w", ErrParseConfig, filePath, NewHCLDiagnosticError(hclDiagnostics))
@@ -297,6 +297,12 @@ func ctyValueToGo(val cty.Value) (any, error) {
 	}
 }
 
+// ParseValuesTemplate parses a values template with deployment's missing-key
+// behavior. Callers choose whether to execute it and where rendered output goes.
+func ParseValuesTemplate(name, source string) (*template.Template, error) {
+	return template.New(name).Option("missingkey=error").Parse(source)
+}
+
 // ParseSetVariables parses key=value CLI entries into deploy-time variables.
 // Booleans, numbers, lists, objects, and explicitly quoted strings use HCL
 // syntax, as do expressions containing sensitive(). Other values are unquoted strings.
@@ -394,6 +400,16 @@ type parsedDefaults struct {
 	sensitive map[string]bool
 }
 
+// ParseDefaultsFileContent evaluates a saved defaults snapshot using its path
+// to resolve relative file() calls.
+func ParseDefaultsFileContent(ctx context.Context, path string, src []byte) (Variables, map[string]bool, error) {
+	parsed, err := parseDefaultsContent(src, path, filepath.Dir(path), redact.FromContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed.variables, parsed.sensitive, nil
+}
+
 // parseDefaultsContent decodes variables from defaults HCL content.
 func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope) (*parsedDefaults, error) {
 	hclFile, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
@@ -414,7 +430,7 @@ func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope)
 		slices.SortFunc(diags, func(a, b *hcl.Diagnostic) int {
 			return cmp.Compare(a.Subject.Start.Byte, b.Subject.Start.Byte)
 		})
-		var schemaErrors []error
+		var schemaErrors []*HCLDiagnosticError
 		for _, d := range diags {
 			diagnostic := NewHCLDiagnosticError(hcl.Diagnostics{d})
 			if d.Summary == "Unsupported argument" || d.Summary == "Unsupported block type" {
@@ -423,7 +439,7 @@ func parseDefaultsContent(src []byte, path, baseDir string, scope *redact.Scope)
 			}
 			schemaErrors = append(schemaErrors, diagnostic)
 		}
-		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, errors.Join(schemaErrors...))
+		return nil, fmt.Errorf("%w %q: %w", ErrInvalidDefaults, path, &HCLDiagnosticsError{Diagnostics: schemaErrors})
 	}
 
 	evalContext, err := fileContext(hclFile, hclFunctions(baseDir, scope), nil)
