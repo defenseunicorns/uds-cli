@@ -40,7 +40,7 @@ func NewReassembleCommand(streams iostreams.IOStreams) *cobra.Command {
 func newReassembleCommand(o *ReassembleOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reassemble <source-dir>",
-		Short: "Reassemble a Zarf package from disassembled source",
+		Short: "[alpha] Reassemble a Zarf package from disassembled source",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Complete(cmd, args); err != nil {
