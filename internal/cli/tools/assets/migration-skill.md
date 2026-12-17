@@ -596,7 +596,7 @@ Direct development deployment attempts package verification and warns instead of
 
 ## Included documentation: docs/reference/next/config-uds-hcl.mdx
 
-<!-- Source SHA256: 4724089086269ad4c5981f8804c3303188eab13cc22e3e193635e41c0edf8252 -->
+<!-- Source SHA256: d5bbca0fcb2b27044162cffc1944944b4e9ae56a07d20ec92cea5f5f615028bf -->
 
 `config.uds.hcl` supplies consumer-owned settings when UDS CLI Next operates on a bundle. It is read with `--config` and is not part of the bundle artifact. Use it for settings that can change between environments, such as registry options, signature trust material, and deploy-time variables.
 
@@ -820,7 +820,11 @@ password: {{ printf "%q" .vars.password }}
 exampleCredential: {{ printf "%q" .vars.registry.example_credential }}
 ```
 
-UDS uses reduced backend logging and sanitized errors for all variables. UDS masks known sensitive values in standard logs with `***`. Deployments stay parallel and share redaction until all sensitive backend calls finish. Matching may miss transformed values or mask unrelated logs. Do not reconfigure global logging during deployment. Artifact defaults remain plaintext.
+Deployment errors normally include Zarf's failure message and can expose unmarked values. Use `sensitive()` to mask credentials. UDS also honors `sensitive: true` on Zarf v1alpha1 package variables. UDS replaces marked values and their uppercase, Go-escaped, Base64, and hexadecimal forms with `***` in errors and standard logs. Partial values and other transformations can remain visible. Artifact defaults remain plaintext.
+
+UDS omits Zarf's error details for packages with sensitive file variables or sensitive deployment action outputs. It also omits details when templates can access cluster credentials through `stateAccess` or v1alpha1 built-ins. Standard logs can still expose values unknown to UDS.
+
+Each deployment masks its own errors. Concurrent deployments share the standard log filter until all sensitive backend calls finish. The filter can mask unrelated logs. Do not reconfigure global logging during deployment.
 
 ## Precedence and timing
 

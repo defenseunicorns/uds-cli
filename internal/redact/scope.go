@@ -7,21 +7,22 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 )
 
 type scopeKey struct{}
 
 // Scope tracks sensitive values discovered during one operation.
+// Parallel hooks can register new values through nested bundle operations.
 type Scope struct {
-	mu     sync.Mutex
-	values map[string]bool
-	mask   *strings.Replacer
+	mu      sync.RWMutex
+	values  map[string]struct{}
+	byFirst map[byte][]string
+	rules   []textRule
 }
 
 func WithScope(ctx context.Context) (context.Context, *Scope) {
-	s := &Scope{values: make(map[string]bool)}
+	s := Text(nil)
 	return context.WithValue(ctx, scopeKey{}, s), s
 }
 
@@ -33,20 +34,25 @@ func FromContext(ctx context.Context) *Scope {
 	return s
 }
 
-func (s *Scope) Add(values ...string) {
-	if s == nil || len(values) == 0 {
+func (s *Scope) Add(secrets ...string) {
+	if s == nil || len(secrets) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := len(s.values)
-	for _, v := range values {
-		if v != "" {
-			s.values[v] = true
+	values := make([]string, 0, len(secrets)*len(s.rules))
+	for _, value := range secrets {
+		if _, seen := s.values[value]; value == "" || seen {
+			continue
+		}
+		s.values[value] = struct{}{}
+		values = append(values, value)
+		for _, rule := range s.rules {
+			values = rule(values, value)
 		}
 	}
-	if n != len(s.values) {
-		s.mask = nil
+	for _, secret := range values {
+		s.byFirst[secret[0]] = append(s.byFirst[secret[0]], secret)
 	}
 }
 
@@ -54,23 +60,16 @@ func (s *Scope) Values() []string {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return slices.Collect(maps.Keys(s.values))
 }
 
-func (s *Scope) replacer() *strings.Replacer {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.mask == nil && len(s.values) > 0 {
-		s.mask = Text(slices.Collect(maps.Keys(s.values)))
+func (s *Scope) replacer() textReplacer {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.values) == 0 {
+		return nil
 	}
-	return s.mask
-}
-
-func (s *Scope) Replace(text string) string {
-	if mask := s.replacer(); mask != nil {
-		return mask.Replace(text)
-	}
-	return text
+	return s
 }

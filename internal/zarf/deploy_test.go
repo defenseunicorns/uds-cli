@@ -6,6 +6,7 @@ package zarf
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
@@ -822,44 +824,54 @@ func TestDeployPackageSensitiveVariablesSuppressBackendOutput(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(previousWriter) })
 	const canary = "sensitive-canary-value"
 	transformedCanary := strings.ToUpper(canary)
+	encodedCanary := base64.StdEncoding.EncodeToString([]byte(canary))
 	pkgDir := t.TempDir()
 	writeMinimalZarfPackage(t, pkgDir, "app")
-	valuesPath := writeTempYAML(t, "password: {{ .vars.password }}")
+	valuesPath := writeTempYAML(t, "password: {{ .vars.password }}\ntoken: {{ index .vars.tokens 0 }}")
 	var callerLogs, errOut bytes.Buffer
 	streams := iostreams.New(nil, nil, &errOut).WithLogger(slog.New(slog.NewJSONHandler(&callerLogs, nil)), nil)
 	config := newDeployTestConfig(1)
-	config.Variables = bundleinternal.Variables{"password": canary}
+	tokens := []string{"hook-secret"}
+	config.Variables = bundleinternal.Variables{"password": canary, "tokens": tokens}
 	config.SensitiveVariables = map[string]bool{"password": true}
+	ctx, scope := redact.WithScope(t.Context())
+	scope.Add("source-secret")
 	clusterCalled := false
-	err := NewZarfDeployer(streams, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: pkgDir, ValuesFiles: []string{valuesPath}}, DeployPackageOptions{
+	err := NewZarfDeployer(streams, nil).DeployPackage(ctx, &spec.Package{Name: "app", Source: pkgDir, ValuesFiles: []string{valuesPath}}, DeployPackageOptions{
 		Config:    config,
 		BundleDir: t.TempDir(),
 		PackageDeployHooks: PackageDeployHooks{PreDeploy: func(_ context.Context, _ *spec.Package, _ *layout.PackageLayout, _ *packager.DeployOptions, opts *DeployPackageOptions) error {
-			// A hook cannot clear the sensitivity decision made before values were rendered.
-			opts.Config.SensitiveVariables = nil
+			// A hook can add marks but cannot clear them or change already prepared values.
+			opts.Config.SensitiveVariables = map[string]bool{"tokens": true}
+			tokens[0] = "changed"
+			opts.PackageDeployHooks = PackageDeployHooks{}
 			return nil
 		}},
 		ClusterDeployFn: func(ctx context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
 			clusterCalled = true
 			assert.Equal(t, canary, opts.Values["password"])
+			assert.Equal(t, "hook-secret", opts.Values["token"])
 			assert.Equal(t, canary, opts.SetVariables["PASSWORD"])
 			helmutil.CoalesceTables(map[string]any{"password": map[string]any{}}, map[string]any{"password": canary})
 			helmutil.CoalesceTables(map[string]any{"password": canary}, map[string]any{"password": map[string]any{"value": canary}})
+			log.Print("password variants: ", encodedCanary, " ", transformedCanary)
 			log.Print("ordinary diagnostic")
 			zarflogger.From(ctx).Error("backend diagnostic", "password", transformedCanary)
-			return fmt.Errorf("backend failure: %s", transformedCanary)
+			return fmt.Errorf("backend failure: source-secret: %s: %s: %s: %w", opts.Values["token"], encodedCanary, transformedCanary, errors.New(canary))
 		},
 	})
 
 	assert.Contains(t, globalLogs.String(), "Ignoring non-table value (***)")
 	assert.Contains(t, globalLogs.String(), "cannot overwrite table with non table")
 	assert.Contains(t, globalLogs.String(), "ordinary diagnostic")
-	assert.NotContains(t, globalLogs.String(), canary)
+	assert.Contains(t, globalLogs.String(), "password variants: *** ***")
 	assert.Same(t, &globalLogs, log.Writer())
 	require.ErrorIs(t, err, ErrDeployPackage)
 	assert.True(t, clusterCalled)
-	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		assert.NotContains(t, cause.Error(), transformedCanary)
+	require.ErrorContains(t, err, "backend failure: ***: ***: ***: ***: ***")
+	for _, secret := range []string{canary, transformedCanary, encodedCanary, "source-secret", "hook-secret"} {
+		assert.NotContains(t, globalLogs.String(), secret)
+		assertRedactedErrorTree(t, err, secret)
 	}
 	assert.NotContains(t, callerLogs.String(), transformedCanary)
 	assert.NotContains(t, callerLogs.String(), "backend diagnostic")
@@ -867,7 +879,31 @@ func TestDeployPackageSensitiveVariablesSuppressBackendOutput(t *testing.T) {
 	assert.Contains(t, callerLogs.String(), "deploying zarf package to cluster")
 }
 
-func TestDeployPackageUnmarkedVariablesSuppressBackendOutput(t *testing.T) {
+func TestDeployPackageRedactsSensitiveZarfVariables(t *testing.T) {
+	dir := t.TempDir()
+	writeMinimalZarfPackage(t, dir, "app")
+	file, err := os.OpenFile(filepath.Join(dir, layout.ZarfYAML), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString(`variables:
+  - {name: TOKEN, sensitive: true, default: default-secret}
+  - {name: PASSWORD, sensitive: true, default: overridden}
+`)
+	require.NoError(t, file.Close())
+	require.NoError(t, err)
+	config := newDeployTestConfig(1)
+	config.Variables = bundleinternal.Variables{"password": "override-secret"}
+	err = NewZarfDeployer(iostreams.IOStreams{}, nil).DeployPackage(t.Context(), &spec.Package{Name: "app", Source: dir}, DeployPackageOptions{
+		Config:    config,
+		BundleDir: t.TempDir(),
+		ClusterDeployFn: func(_ context.Context, _ *layout.PackageLayout, opts *packager.DeployOptions, _ bool) error {
+			return fmt.Errorf("backend failure: default-secret %s overridden", opts.SetVariables["PASSWORD"])
+		},
+	})
+	require.ErrorIs(t, err, ErrDeployPackage)
+	require.ErrorContains(t, err, "backend failure: *** *** overridden")
+}
+
+func TestDeployPackagePreservesUnmarkedValuesInBackendErrors(t *testing.T) {
 	const canary = "unmarked-canary-value"
 	transformedCanary := strings.ToUpper(canary)
 	pkgDir := t.TempDir()
@@ -889,7 +925,7 @@ func TestDeployPackageUnmarkedVariablesSuppressBackendOutput(t *testing.T) {
 	})
 
 	require.ErrorIs(t, err, ErrDeployPackage)
-	assert.NotContains(t, err.Error(), transformedCanary)
+	require.ErrorContains(t, err, "backend failure: "+transformedCanary)
 	assert.NotContains(t, callerLogs.String(), transformedCanary)
 	assert.NotContains(t, callerLogs.String(), "backend diagnostic")
 }
@@ -1102,6 +1138,8 @@ func TestDeployPackagePreservesContextErrors(t *testing.T) {
 	}{
 		{name: "success"},
 		{name: "ordinary", cause: errors.New("backend failure")},
+		{name: "architecture", cause: errors.New("this package architecture is amd64, but the target cluster only has the arm64 architecture(s)")},
+		{name: "pending", cause: errors.New("another operation (install/upgrade/rollback) is in progress")},
 		{name: "canceled", cause: context.Canceled},
 		{name: "deadline", cause: context.DeadlineExceeded},
 		{name: "both", cause: errors.Join(context.Canceled, context.DeadlineExceeded)},
@@ -1111,6 +1149,7 @@ func TestDeployPackagePreservesContextErrors(t *testing.T) {
 				pkgDir := t.TempDir()
 				writeMinimalZarfPackage(t, pkgDir, "app")
 				cfg := newDeployTestConfig(1)
+				cfg.Variables = bundleinternal.Variables{"password": canary}
 				cfg.SensitiveVariables = map[string]bool{"password": sensitive}
 				var backendErr error
 				if tc.cause != nil {
@@ -1131,7 +1170,12 @@ func TestDeployPackagePreservesContextErrors(t *testing.T) {
 				for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 					assert.Equal(t, errors.Is(backendErr, cause), errors.Is(err, cause))
 				}
-				assertRedactedErrorTree(t, err, canary)
+				want := canary
+				if sensitive {
+					want = "***"
+					assertRedactedErrorTree(t, err, canary)
+				}
+				require.EqualError(t, err, `package "app": deploying package: `+want+": "+tc.cause.Error())
 				assert.NotErrorIs(t, err, backendErr)
 			})
 		}
