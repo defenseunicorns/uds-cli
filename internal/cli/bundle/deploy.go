@@ -22,14 +22,15 @@ import (
 
 // DeployOptions holds options for artifact deployment.
 type DeployOptions struct {
-	BundlePath   string
-	Packages     []string
-	Force        bool
-	Resume       bool
-	Variables    []string
-	Config       *bundle.UDSBundleConfig
-	Verification VerifyOptions
-	Printer      printer.ResourcePrinter
+	BundlePath           string
+	Packages             []string
+	Force                bool
+	Resume               bool
+	Variables            []string
+	SkipValuesValidation bool
+	Config               *bundle.UDSBundleConfig
+	Verification         VerifyOptions
+	Printer              printer.ResourcePrinter
 
 	flags      CLIFlags
 	pullBundle func(context.Context, string, string, bundle.PullOptions) (*bundle.PullResult, error)
@@ -82,17 +83,18 @@ inputs and must use uds bundle dev deploy instead.`,
 		},
 	}
 
-	addDeployFlags(cmd, &o.Packages, &o.Force, &o.Resume, &o.Variables)
+	addDeployFlags(cmd, &o.Packages, &o.Force, &o.Resume, &o.Variables, &o.SkipValuesValidation)
 	addVerificationFlags(cmd, &o.Verification, true)
 
 	return WithHCLDiagnostics(cmd, &o.IOStreams)
 }
 
-func addDeployFlags(cmd *cobra.Command, packages *[]string, force *bool, resume *bool, variables *[]string) {
+func addDeployFlags(cmd *cobra.Command, packages *[]string, force *bool, resume *bool, variables *[]string, skipValuesValidation *bool) {
 	cmd.Flags().StringSliceVarP(packages, "packages", "p", nil, "specific packages to deploy (comma-separated)")
 	cmd.Flags().BoolVarP(force, "force", "f", false, "deploy packages even if their dependencies are not selected")
 	cmd.Flags().BoolVarP(resume, "resume", "r", false, "skip packages already deployed successfully")
 	cmd.Flags().StringArrayVarP(variables, "set", "s", nil, "set a deploy-time variable using key=value")
+	cmd.Flags().BoolVar(skipValuesValidation, "skip-values-validation", false, "skip validating merged bundle values against values.schema.json")
 	cmd.Flags().Bool("skip-architecture-check", false, "skip package-to-cluster architecture compatibility checks; intended for development and testing, not recommended for production")
 }
 
@@ -217,11 +219,12 @@ func (o *DeployOptions) Run(ctx context.Context) error {
 			}
 		}
 		result, err = runner(ctx, o.IOStreams, baseConfig, deployOptions{
-			bundlePath: o.BundlePath,
-			packages:   o.Packages,
-			force:      o.Force,
-			resume:     o.Resume,
-			prompt:     o.flags.Prompt,
+			bundlePath:           o.BundlePath,
+			packages:             o.Packages,
+			force:                o.Force,
+			resume:               o.Resume,
+			prompt:               o.flags.Prompt,
+			skipValuesValidation: o.SkipValuesValidation,
 		})
 	}
 	if err != nil {
@@ -270,11 +273,12 @@ func (o *DeployOptions) runOCIArtifact(ctx context.Context, runner deployRunnerF
 	}
 
 	return runner(ctx, o.IOStreams, o.Config, deployOptions{
-		bundlePath: artifactPath,
-		packages:   o.Packages,
-		force:      o.Force,
-		resume:     o.Resume,
-		prompt:     o.flags.Prompt,
+		bundlePath:           artifactPath,
+		packages:             o.Packages,
+		force:                o.Force,
+		resume:               o.Resume,
+		prompt:               o.flags.Prompt,
+		skipValuesValidation: o.SkipValuesValidation,
 	})
 }
 
