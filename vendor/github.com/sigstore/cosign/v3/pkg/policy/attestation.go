@@ -18,7 +18,7 @@ package policy
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json/v2"
+	"encoding/json"
 	"errors"
 	"fmt"
 

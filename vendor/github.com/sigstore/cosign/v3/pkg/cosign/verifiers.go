@@ -17,7 +17,7 @@ package cosign
 
 import (
 	"encoding/base64"
-	"encoding/json/v2"
+	"encoding/json"
 	"errors"
 	"fmt"
 

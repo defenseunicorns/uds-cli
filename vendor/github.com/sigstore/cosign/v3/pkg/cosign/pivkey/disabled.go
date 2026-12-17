@@ -30,14 +30,12 @@ type empty struct{} //nolint
 
 type Key struct{}
 
-var errUnimplemented = errors.New("unimplemented")
-
 func GetKey() (*Key, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func GetKeyWithSlot(slot string) (*Key, error) { //nolint: revive
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) Close() {}
@@ -47,45 +45,45 @@ func (k *Key) Authenticate(pin string) {} //nolint: revive
 func (k *Key) SetSlot(slot string) {} //nolint: revive
 
 func (k *Key) Attest() (*x509.Certificate, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) GetAttestationCertificate() (*x509.Certificate, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) SetManagementKey(old, new [24]byte) error { //nolint: revive
-	return errUnimplemented
+	return errors.New("unimplemented")
 }
 
 func (k *Key) SetPIN(old, new string) error { //nolint: revive
-	return errUnimplemented
+	return errors.New("unimplemented")
 }
 
 func (k *Key) SetPUK(old, new string) error { //nolint: revive
-	return errUnimplemented
+	return errors.New("unimplemented")
 }
 
 func (k *Key) Reset() error {
-	return errUnimplemented
+	return errors.New("unimplemented")
 }
 
 func (k *Key) Unblock(puk, newPIN string) error { //nolint: revive
-	return errUnimplemented
+	return errors.New("unimplemented")
 }
 
 func (k *Key) GenerateKey(mgmtKey [24]byte, slot *empty, opts *empty) (*empty, error) { //nolint
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) Verifier() (signature.Verifier, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) Certificate() (*x509.Certificate, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }
 
 func (k *Key) SignerVerifier() (signature.SignerVerifier, error) {
-	return nil, errUnimplemented
+	return nil, errors.New("unimplemented")
 }

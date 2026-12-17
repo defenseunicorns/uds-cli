@@ -406,6 +406,9 @@ github.com/ProtonMail/go-crypto/openpgp/x448
 # github.com/STARRY-S/zip v0.2.3
 ## explicit; go 1.23
 github.com/STARRY-S/zip
+# github.com/ThalesIgnite/crypto11 v1.2.5
+## explicit; go 1.13
+github.com/ThalesIgnite/crypto11
 # github.com/a8m/envsubst v1.4.3
 ## explicit; go 1.24
 github.com/a8m/envsubst/parse
@@ -1381,9 +1384,6 @@ github.com/dustin/go-humanize
 # github.com/dylibso/observe-sdk/go v0.0.0-20240819160327-2d926c5d788a
 ## explicit; go 1.21
 github.com/dylibso/observe-sdk/go
-# github.com/eclipse-keypont/crypto11 v1.6.8
-## explicit; go 1.25.0
-github.com/eclipse-keypont/crypto11
 # github.com/elliotchance/orderedmap v1.8.0
 ## explicit; go 1.12
 github.com/elliotchance/orderedmap
@@ -2707,8 +2707,8 @@ github.com/shibumi/go-pathspec
 # github.com/shopspring/decimal v1.4.0
 ## explicit; go 1.10
 github.com/shopspring/decimal
-# github.com/sigstore/cosign/v3 v3.1.6
-## explicit; go 1.27.0
+# github.com/sigstore/cosign/v3 v3.1.3
+## explicit; go 1.26.0
 github.com/sigstore/cosign/v3/cmd/cosign/cli/fulcio
 github.com/sigstore/cosign/v3/cmd/cosign/cli/options
 github.com/sigstore/cosign/v3/cmd/cosign/cli/rekor
@@ -3227,11 +3227,9 @@ github.com/zclconf/go-cty/cty/set
 ## explicit; go 1.18
 github.com/zyedidia/generic/list
 github.com/zyedidia/generic/queue
-# gitlab.com/gitlab-org/api/client-go/v3 v3.13.0
-## explicit; go 1.26.0
-gitlab.com/gitlab-org/api/client-go/v3
-gitlab.com/gitlab-org/api/client-go/v3/internal/graphql
-gitlab.com/gitlab-org/api/client-go/v3/internal/graphqlfields
+# gitlab.com/gitlab-org/api/client-go v1.46.0
+## explicit; go 1.24.0
+gitlab.com/gitlab-org/api/client-go
 # go.etcd.io/bbolt v1.5.0
 ## explicit; go 1.25.0
 go.etcd.io/bbolt
