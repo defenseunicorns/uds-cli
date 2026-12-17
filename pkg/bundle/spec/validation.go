@@ -22,6 +22,9 @@ func (b *UDSBundle) Validate() error {
 	if b.Metadata.Name == "" {
 		errs = append(errs, ErrMetadataNameRequired)
 	}
+	if b.Metadata.Values.Schema != "" && b.Metadata.Values.Schema != "values.schema.json" {
+		errs = append(errs, ErrInvalidValuesSchemaPath)
+	}
 
 	if len(b.Packages) == 0 {
 		errs = append(errs, ErrPackagesRequired)

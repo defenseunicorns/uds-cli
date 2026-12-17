@@ -7,10 +7,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/xeipuuv/gojsonschema"
 )
+
+// ValuesSchemaFileName is the required name of a bundle values schema file.
+const ValuesSchemaFileName = "values.schema.json"
+
+// ReadValuesSchemaFile reads the values schema adjacent to bundle.uds.hcl.
+func ReadValuesSchemaFile(bundleDir string) ([]byte, error) {
+	path := filepath.Join(bundleDir, ValuesSchemaFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w %q: %w", ErrReadValuesSchemaFile, path, err)
+	}
+	return data, nil
+}
 
 // ParseValuesSchema checks and compiles a draft-07 bundle values schema.
 func ParseValuesSchema(data []byte) (*gojsonschema.Schema, error) {

@@ -113,7 +113,8 @@ type DeploySource struct {
 	BundlePath string
 	// DefaultsPath is an optional defaults.uds.hcl path associated with the source.
 	DefaultsPath string
-	// ValuesSchema is the optional bundle values schema in JSON. Nil skips schema validation.
+	// ValuesSchema is the optional bundle values schema in JSON. When nil and
+	// declared by the bundle, Deploy reads the adjacent values.schema.json file.
 	ValuesSchema []byte
 	// Bundle is an optional parsed bundle. Prepared artifact sources populate it
 	// with deploy-ready values file paths; nil means Deploy parses BundlePath.
@@ -224,7 +225,18 @@ func Deploy(ctx context.Context, source *DeploySource, opts DeployOptions) (*Dep
 	if err := b.Validate(); err != nil {
 		return nil, scope.Errorf("%w: bundle validation failed: %w", ErrDeployBundle, err)
 	}
-	if err := ValidateAgainstValuesSchema(ctx, source.ValuesSchema, opts.Config.Variables); err != nil {
+	schemaData := source.ValuesSchema
+	if schemaData == nil && b.Metadata.Values.Schema != "" {
+		if source.BundlePath == "" {
+			return nil, scope.Errorf("%w: bundle path is required to read %s", ErrDeployBundle, bundleinternal.ValuesSchemaFileName)
+		}
+		var err error
+		schemaData, err = bundleinternal.ReadValuesSchemaFile(filepath.Dir(source.BundlePath))
+		if err != nil {
+			return nil, scope.Errorf("%w: loading values schema: %w", ErrDeployBundle, err)
+		}
+	}
+	if err := ValidateAgainstValuesSchema(ctx, schemaData, opts.Config.Variables); err != nil {
 		return nil, scope.Errorf("%w: %w", ErrDeployBundle, err)
 	}
 	if !opts.Force {
