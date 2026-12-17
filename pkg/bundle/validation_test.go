@@ -10,7 +10,37 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 )
+
+func TestValidateAgainstValuesSchema(t *testing.T) {
+	schema := []byte(`{
+		"type": "object",
+		"required": ["replica_count"],
+		"additionalProperties": false,
+		"properties": {"replica_count": {"type": "integer", "minimum": 1}}
+	}`)
+
+	require.NoError(t, ValidateAgainstValuesSchema(t.Context(), nil, nil))
+	require.NoError(t, ValidateAgainstValuesSchema(t.Context(), schema, Variables{"replica_count": 3}))
+
+	err := ValidateAgainstValuesSchema(t.Context(), []byte{}, nil)
+	require.ErrorIs(t, err, ErrInvalidConfig)
+	require.ErrorContains(t, err, "decoding values schema")
+
+	err = ValidateAgainstValuesSchema(t.Context(), schema, nil)
+	require.ErrorIs(t, err, ErrInvalidConfig)
+	require.ErrorContains(t, err, "replica_count is required")
+
+	ctx, scope := redact.WithScope(t.Context())
+	scope.Add("sensitive-key")
+	err = ValidateAgainstValuesSchema(ctx, schema, Variables{"replica_count": 0, "sensitive-key": "value"})
+	require.ErrorIs(t, err, ErrInvalidConfig)
+	require.ErrorContains(t, err, "replica_count: Must be greater than or equal to 1")
+	require.ErrorContains(t, err, "Additional property *** is not allowed")
+	require.NotContains(t, err.Error(), "sensitive-key")
+}
 
 // validValidationConfig returns baseline valid public configuration for tests.
 func validValidationConfig() *UDSBundleConfig {

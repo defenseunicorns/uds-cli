@@ -113,6 +113,8 @@ type DeploySource struct {
 	BundlePath string
 	// DefaultsPath is an optional defaults.uds.hcl path associated with the source.
 	DefaultsPath string
+	// ValuesSchema is the optional bundle values schema in JSON. Nil skips schema validation.
+	ValuesSchema []byte
 	// Bundle is an optional parsed bundle. Prepared artifact sources populate it
 	// with deploy-ready values file paths; nil means Deploy parses BundlePath.
 	Bundle *spec.UDSBundle
@@ -221,6 +223,9 @@ func Deploy(ctx context.Context, source *DeploySource, opts DeployOptions) (*Dep
 	}
 	if err := b.Validate(); err != nil {
 		return nil, scope.Errorf("%w: bundle validation failed: %w", ErrDeployBundle, err)
+	}
+	if err := ValidateAgainstValuesSchema(ctx, source.ValuesSchema, opts.Config.Variables); err != nil {
+		return nil, scope.Errorf("%w: %w", ErrDeployBundle, err)
 	}
 	if !opts.Force {
 		if err := validateDeploySafety(ctx, s, b, opts.Packages); err != nil {

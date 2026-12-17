@@ -5,11 +5,15 @@ package bundle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
+	"github.com/xeipuuv/gojsonschema"
+
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	udsoci "github.com/defenseunicorns/uds-cli/internal/oci"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 )
@@ -118,4 +122,39 @@ func validateDeploySafety(ctx context.Context, streams iostreams.IOStreams, b *s
 		return nil
 	}
 	return formatDependencyError("cannot deploy package(s) with unselected dependencies", "requires", violations)
+}
+
+// ValidateAgainstValuesSchema validates variables against a values schema
+func ValidateAgainstValuesSchema(ctx context.Context, schemaData []byte, variables Variables) error {
+	if schemaData == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if variables == nil {
+		variables = Variables{}
+	}
+
+	scope := redact.FromContext(ctx)
+	if scope == nil {
+		_, scope = redact.WithScope(ctx)
+	}
+	schema, err := bundleinternal.ParseValuesSchema(schemaData)
+	if err != nil {
+		return scope.Errorf("%w: %w", ErrInvalidConfig, err)
+	}
+	result, err := schema.Validate(gojsonschema.NewGoLoader(variables))
+	if err != nil {
+		return scope.Errorf("%w: validating bundle values: %w", ErrInvalidConfig, err)
+	}
+	if result.Valid() {
+		return nil
+	}
+
+	violations := make([]error, 0, len(result.Errors()))
+	for _, violation := range result.Errors() {
+		violations = append(violations, fmt.Errorf("%s: %s", violation.Field(), violation.Description()))
+	}
+	return scope.Errorf("%w: bundle values do not match the schema: %w", ErrInvalidConfig, errors.Join(violations...))
 }

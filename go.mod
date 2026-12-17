@@ -9,6 +9,9 @@ replace (
 	github.com/mozillazg/docker-credential-acr-helper => ./internal/stubs/alibaba-acr
 )
 
+// Use the version maintained and used by zarf
+replace github.com/xeipuuv/gojsonschema => github.com/zarf-dev/gojsonschema v0.0.0-20231116163348-e00f069122d6
+
 require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/AlecAivazis/survey/v2 v2.3.7
@@ -33,6 +36,7 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
+	github.com/xeipuuv/gojsonschema v1.2.0
 	github.com/zarf-dev/zarf v1.1.0
 	github.com/zclconf/go-cty v1.20.0
 	golang.org/x/mod v0.44.0
@@ -516,7 +520,6 @@ require (
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	github.com/xeipuuv/gojsonpointer v0.0.0-20190905194746-02993c407bfb // indirect
 	github.com/xeipuuv/gojsonreference v0.0.0-20180127040603-bd5ef7bd5415 // indirect
-	github.com/xeipuuv/gojsonschema v1.2.0 // indirect
 	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 // indirect
 	github.com/xlab/treeprint v1.2.0 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
