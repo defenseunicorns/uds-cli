@@ -15,9 +15,10 @@ import (
 
 const (
 	// Media types for UDS bundle OCI artifacts.
-	MediaTypeBundleDefinition = "application/vnd.defenseunicorns.uds.bundle.definition.v1"
-	MediaTypeBundleHCL        = "application/vnd.defenseunicorns.uds.bundle.hcl.v1"
-	MediaTypeBundleValuesYAML = "application/vnd.defenseunicorns.uds.bundle.values.v1+yaml"
+	MediaTypeBundleDefinition       = "application/vnd.defenseunicorns.uds.bundle.definition.v1"
+	MediaTypeBundleHCL              = "application/vnd.defenseunicorns.uds.bundle.hcl.v1"
+	MediaTypeBundleValuesYAML       = "application/vnd.defenseunicorns.uds.bundle.values.v1+yaml"
+	MediaTypeBundleValuesSchemaJSON = "application/vnd.defenseunicorns.uds.bundle.values.schema.v1+json"
 
 	// MediaTypeBundle is the artifactType of the canonical single-arch bundle
 	// index (the child index a published tag's root index points at, and the

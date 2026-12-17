@@ -22,12 +22,13 @@ import (
 
 // CreateOptions contains private inputs needed to assemble a bundle artifact.
 type CreateOptions struct {
-	Config      *bundleinternal.UDSBundleConfig
-	Bundle      *spec.UDSBundle
-	BundleHCL   []byte
-	DefaultsHCL []byte
-	BundleDir   string
-	Streams     iostreams.IOStreams
+	Config       *bundleinternal.UDSBundleConfig
+	Bundle       *spec.UDSBundle
+	BundleHCL    []byte
+	DefaultsHCL  []byte
+	ValuesSchema []byte
+	BundleDir    string
+	Streams      iostreams.IOStreams
 }
 
 // CreateResult contains the path written by Create.
@@ -74,7 +75,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	}
 
 	opts.Streams.Info("writing bundle definition", "packages", len(opts.Bundle.Packages))
-	definition, err := createBundleDefinitionManifest(ctx, opts.Streams, ociDir, opts.BundleHCL, opts.DefaultsHCL, opts.BundleDir, opts.Bundle.Packages)
+	definition, err := createBundleDefinitionManifest(ctx, opts.Streams, ociDir, opts.BundleHCL, opts.DefaultsHCL, opts.ValuesSchema, opts.BundleDir, opts.Bundle.Packages)
 	if err != nil {
 		return nil, err
 	}
@@ -235,9 +236,8 @@ func sanitizeFileComponent(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// createBundleDefinitionManifest builds an OCI 1.1 artifact manifest that stores the bundle HCL file and all package values files as
-// content-addressed layers. It is identified by artifactType so consumers can better identify it in the index.
-func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStreams, ociDir string, hclData, defaultsData []byte, bundleDir string, pkgs []spec.Package) (ocispec.Descriptor, error) {
+// createBundleDefinitionManifest builds the OCI manifest containing the bundle definition files.
+func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStreams, ociDir string, hclData, defaultsData, valuesSchemaData []byte, bundleDir string, pkgs []spec.Package) (ocispec.Descriptor, error) {
 	store, err := oci.CreateStore(ociDir)
 	if err != nil {
 		return ocispec.Descriptor{}, err
@@ -252,14 +252,14 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 
 	// HCL file as the first layer.
 	hclDesc, err := pushBlob(oci.MediaTypeBundleHCL, hclData, map[string]string{
-		ocispec.AnnotationTitle: "bundle.uds.hcl",
+		ocispec.AnnotationTitle: bundleinternal.BundleFileName,
 	})
 	if err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("%w %q: %w", ErrPushingBundleHCL, bundleinternal.BundleFileName, err)
 	}
+	layers := []ocispec.Descriptor{hclDesc}
 
 	// defaults.uds.hcl as an optional layer if present alongside bundle.uds.hcl.
-	layers := []ocispec.Descriptor{hclDesc}
 	if defaultsData != nil {
 		defaultsDesc, err := pushBlob(oci.MediaTypeBundleHCL, defaultsData, map[string]string{
 			ocispec.AnnotationTitle: bundleinternal.BundleDefaultsFileName,
@@ -269,6 +269,17 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 		}
 		layers = append(layers, defaultsDesc)
 		streams.Debug("included defaults.uds.hcl in bundle definition")
+	}
+
+	// values.schema.json as an optional layer if specified in the bundle.
+	if valuesSchemaData != nil {
+		schemaDesc, err := pushBlob(oci.MediaTypeBundleValuesSchemaJSON, valuesSchemaData, map[string]string{
+			ocispec.AnnotationTitle: bundleinternal.ValuesSchemaFileName,
+		})
+		if err != nil {
+			return ocispec.Descriptor{}, fmt.Errorf("%w %q: %w", ErrPushingValuesSchema, bundleinternal.ValuesSchemaFileName, err)
+		}
+		layers = append(layers, schemaDesc)
 	}
 
 	// Values files as subsequent layers, preserving logical path in the annotation.

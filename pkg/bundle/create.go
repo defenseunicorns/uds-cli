@@ -68,13 +68,26 @@ func Create(ctx context.Context, bundleFile string, opts CreateOptions) (*Create
 	} else if !os.IsNotExist(err) {
 		return nil, scope.Errorf("%w: accessing defaults HCL: %w", ErrCreateBundle, err)
 	}
+
+	var valuesSchema []byte
+	if b.Metadata.Values.Schema != "" {
+		valuesSchema, err = bundleinternal.ReadValuesSchemaFile(srcDir)
+		if err != nil {
+			return nil, scope.Errorf("%w: accessing values schema: %w", ErrCreateBundle, err)
+		}
+		if _, err := bundleinternal.ParseValuesSchema(valuesSchema); err != nil {
+			return nil, scope.Errorf("%w: %w: %w", ErrCreateBundle, ErrInvalidConfig, err)
+		}
+	}
+
 	result, err := artifact.Create(ctx, artifact.CreateOptions{
-		Config:      toInternalConfig(opts.Config),
-		Bundle:      b,
-		BundleHCL:   bundleHCL,
-		DefaultsHCL: defaultsHCL,
-		BundleDir:   srcDir,
-		Streams:     s,
+		Config:       toInternalConfig(opts.Config),
+		Bundle:       b,
+		BundleHCL:    bundleHCL,
+		DefaultsHCL:  defaultsHCL,
+		ValuesSchema: valuesSchema,
+		BundleDir:    srcDir,
+		Streams:      s,
 	})
 	if err != nil {
 		return nil, scope.Errorf("%w from %q: %w", ErrCreateBundle, bundleFile, err)
