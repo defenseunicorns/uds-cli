@@ -13,6 +13,7 @@ import (
 
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/oci"
+	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/defenseunicorns/uds-cli/internal/zarf"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
@@ -36,6 +37,8 @@ type CreateResult struct{ OutputPath string }
 
 // Create assembles an OCI layout and writes it as a UDS bundle archive.
 func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
+	ctx, scope := redact.Bind(ctx, &opts.Streams)
+
 	if err := bundleinternal.ValidateConfig(opts.Config); err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	manifests := append([]ocispec.Descriptor{definition}, packageManifests...)
 	idx := oci.NewBundleIndex(manifests, opts.Config.Options.Architecture)
 	if err := store.PruneUnreferencedBlobs(ctx, opts.Streams, idx.Manifests); err != nil {
-		return nil, fmt.Errorf("%w from %q: %w", ErrPruningUnreferencedBlobs, ociDir, err)
+		return nil, scope.Errorf("%w from %q: %w", ErrPruningUnreferencedBlobs, ociDir, err)
 	}
 	if err := oci.WriteIndex(filepath.Join(ociDir, "index.json"), idx); err != nil {
 		return nil, err
@@ -238,6 +241,8 @@ func sanitizeFileComponent(s string) string {
 
 // createBundleDefinitionManifest builds the OCI manifest containing the bundle definition files.
 func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStreams, ociDir string, hclData, defaultsData, valuesSchemaData []byte, bundleDir string, pkgs []spec.Package) (ocispec.Descriptor, error) {
+	ctx, scope := redact.Bind(ctx, &streams)
+
 	store, err := oci.CreateStore(ociDir)
 	if err != nil {
 		return ocispec.Descriptor{}, err
@@ -255,7 +260,7 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 		ocispec.AnnotationTitle: bundleinternal.BundleFileName,
 	})
 	if err != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("%w %q: %w", ErrPushingBundleHCL, bundleinternal.BundleFileName, err)
+		return ocispec.Descriptor{}, scope.Errorf("%w %q: %w", ErrPushingBundleHCL, bundleinternal.BundleFileName, err)
 	}
 	layers := []ocispec.Descriptor{hclDesc}
 
@@ -265,7 +270,7 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 			ocispec.AnnotationTitle: bundleinternal.BundleDefaultsFileName,
 		})
 		if err != nil {
-			return ocispec.Descriptor{}, fmt.Errorf("%w %q: %w", ErrPushingDefaultsHCL, bundleinternal.BundleDefaultsFileName, err)
+			return ocispec.Descriptor{}, scope.Errorf("%w %q: %w", ErrPushingDefaultsHCL, bundleinternal.BundleDefaultsFileName, err)
 		}
 		layers = append(layers, defaultsDesc)
 		streams.Debug("included defaults.uds.hcl in bundle definition")
@@ -277,7 +282,7 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 			ocispec.AnnotationTitle: bundleinternal.ValuesSchemaFileName,
 		})
 		if err != nil {
-			return ocispec.Descriptor{}, fmt.Errorf("%w %q: %w", ErrPushingValuesSchema, bundleinternal.ValuesSchemaFileName, err)
+			return ocispec.Descriptor{}, scope.Errorf("%w %q: %w", ErrPushingValuesSchema, bundleinternal.ValuesSchemaFileName, err)
 		}
 		layers = append(layers, schemaDesc)
 	}
@@ -311,7 +316,7 @@ func createBundleDefinitionManifest(ctx context.Context, streams iostreams.IOStr
 	// and pushes the manifest blob with a reproducible created timestamp.
 	desc, err := oci.PackBundleDefinitionManifest(ctx, store, layers)
 	if err != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("%w with %d layers: %w", ErrPackingBundleDefinitionManifest, len(layers), err)
+		return ocispec.Descriptor{}, scope.Errorf("%w with %d layers: %w", ErrPackingBundleDefinitionManifest, len(layers), err)
 	}
 
 	desc.MediaType = ocispec.MediaTypeImageManifest
