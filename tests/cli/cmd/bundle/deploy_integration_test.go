@@ -50,6 +50,7 @@ func (s *DeploySuite) TestDeployCommand_PackagesFlagInHelp() {
 	s.Contains(output, "--force", "help output should document --force flag")
 	s.Contains(output, "--resume", "help output should document --resume flag")
 	s.Contains(output, "--skip-architecture-check", "help output should document --skip-architecture-check flag")
+	s.Contains(output, "--skip-values-validation", "help output should document --skip-values-validation flag")
 }
 
 func (s *DeploySuite) TestDevDeployCommand_HelpAndRouting() {
@@ -61,6 +62,7 @@ func (s *DeploySuite) TestDevDeployCommand_HelpAndRouting() {
 	s.Contains(output, "--resume")
 	s.Contains(output, "--concurrency")
 	s.Contains(output, "--skip-architecture-check")
+	s.Contains(output, "--skip-values-validation")
 	s.Contains(output, "--prompt")
 
 	bundlePath := testutil.TestDataPath("bundles/deploy/init")

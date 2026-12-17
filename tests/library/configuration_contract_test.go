@@ -61,14 +61,16 @@ func TestDeployUsesDeclaredValuesSchema(t *testing.T) {
 	stop := errors.New("stopped before package deployment")
 
 	for _, tt := range []struct {
-		name          string
-		schemaRef     string
-		variables     bundle.Variables
-		schemaMissing bool
-		wantErr       error
+		name           string
+		schemaRef      string
+		variables      bundle.Variables
+		schemaMissing  bool
+		skipValidation bool
+		wantErr        error
 	}{
 		{name: "valid variables", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 2}, wantErr: stop},
 		{name: "invalid variables", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 0}, wantErr: bundle.ErrInvalidConfig},
+		{name: "invalid variables validation skipped", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 0}, skipValidation: true, wantErr: stop},
 		{name: "schema must be adjacent", schemaRef: "schemas/values.schema.json", variables: bundle.Variables{"replicas": 2}, wantErr: spec.ErrInvalidValuesSchemaPath},
 		{name: "schema file is missing", schemaRef: "values.schema.json", variables: bundle.Variables{"replicas": 2}, schemaMissing: true, wantErr: bundle.ErrDeployBundle},
 	} {
@@ -91,7 +93,8 @@ package "app" { source = "unused.tar.zst" }
 			config := libraryFixtureConfig(t)
 			config.Variables = tt.variables
 			_, err := bundle.Deploy(t.Context(), &bundle.DeploySource{BundlePath: bundlePath}, bundle.DeployOptions{
-				Config: config,
+				Config:               config,
+				SkipValuesValidation: tt.skipValidation,
 				BundleDeployHooks: bundle.BundleDeployHooks{PreDeploy: func(context.Context, *spec.UDSBundle, *bundle.DeployOptions) error {
 					return stop
 				}},

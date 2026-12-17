@@ -151,10 +151,12 @@ type DeployOptions struct {
 	// even when required dependencies are absent.
 	Force bool
 	// Resume skips packages already recorded by Zarf as the exact intended deployment.
-	Resume             bool
-	BundleDeployHooks  BundleDeployHooks
-	PackageDeployHooks PackageDeployHooks
-	Streams            iostreams.IOStreams
+	Resume bool
+	// SkipValuesValidation skips validating merged bundle values against the values schema.
+	SkipValuesValidation bool
+	BundleDeployHooks    BundleDeployHooks
+	PackageDeployHooks   PackageDeployHooks
+	Streams              iostreams.IOStreams
 }
 
 // DeployResult represents the output of a bundle deploy operation.
@@ -225,19 +227,23 @@ func Deploy(ctx context.Context, source *DeploySource, opts DeployOptions) (*Dep
 	if err := b.Validate(); err != nil {
 		return nil, scope.Errorf("%w: bundle validation failed: %w", ErrDeployBundle, err)
 	}
-	schemaData := source.ValuesSchema
-	if schemaData == nil && b.Metadata.Values.Schema != "" {
-		if source.BundlePath == "" {
-			return nil, scope.Errorf("%w: bundle path is required to read %s", ErrDeployBundle, bundleinternal.ValuesSchemaFileName)
+	if opts.SkipValuesValidation {
+		s.Warn("skipping bundle values validation")
+	} else {
+		schemaData := source.ValuesSchema
+		if schemaData == nil && b.Metadata.Values.Schema != "" {
+			if source.BundlePath == "" {
+				return nil, scope.Errorf("%w: bundle path is required to read %s", ErrDeployBundle, bundleinternal.ValuesSchemaFileName)
+			}
+			var err error
+			schemaData, err = bundleinternal.ReadValuesSchemaFile(filepath.Dir(source.BundlePath))
+			if err != nil {
+				return nil, scope.Errorf("%w: loading values schema: %w", ErrDeployBundle, err)
+			}
 		}
-		var err error
-		schemaData, err = bundleinternal.ReadValuesSchemaFile(filepath.Dir(source.BundlePath))
-		if err != nil {
-			return nil, scope.Errorf("%w: loading values schema: %w", ErrDeployBundle, err)
+		if err := ValidateAgainstValuesSchema(ctx, schemaData, opts.Config.Variables); err != nil {
+			return nil, scope.Errorf("%w: %w", ErrDeployBundle, err)
 		}
-	}
-	if err := ValidateAgainstValuesSchema(ctx, schemaData, opts.Config.Variables); err != nil {
-		return nil, scope.Errorf("%w: %w", ErrDeployBundle, err)
 	}
 	if !opts.Force {
 		if err := validateDeploySafety(ctx, s, b, opts.Packages); err != nil {
