@@ -39,6 +39,7 @@ var (
 	ErrCreatingVerificationWorkspace     = errors.New("creating package verification workspace")
 	ErrPushingBundleHCL                  = errors.New("pushing bundle HCL")
 	ErrPushingDefaultsHCL                = errors.New("pushing defaults HCL")
+	ErrPushingValuesSchema               = errors.New("pushing values schema")
 	ErrPackingBundleDefinitionManifest   = errors.New("packing bundle definition manifest")
 	ErrFetchingBundleDefinitionManifest  = errors.New("fetching bundle definition manifest")
 	ErrFetchingBundleDefinitionHCL       = errors.New("fetching bundle definition HCL")

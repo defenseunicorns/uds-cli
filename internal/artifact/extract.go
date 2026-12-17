@@ -212,7 +212,7 @@ func materializeBundleSrcFilesWithWriter(ctx context.Context, streams iostreams.
 		if title == "" {
 			continue
 		}
-		if layer.MediaType != oci.MediaTypeBundleHCL && layer.MediaType != oci.MediaTypeBundleValuesYAML {
+		if layer.MediaType != oci.MediaTypeBundleHCL && layer.MediaType != oci.MediaTypeBundleValuesSchemaJSON && layer.MediaType != oci.MediaTypeBundleValuesYAML {
 			streams.Debug("skipping layer with unknown media type", "title", title, "mediaType", layer.MediaType)
 			continue
 		}

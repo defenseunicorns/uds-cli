@@ -9,12 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/defenseunicorns/uds-cli/pkg/bundle"
 	"github.com/defenseunicorns/uds-cli/pkg/bundle/spec"
+	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,6 +98,94 @@ package "app" { source = "unused.tar.zst" }
 			})
 			require.ErrorIs(t, err, bundle.ErrDeployBundle)
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestCreatedArtifactUsesDeclaredValuesSchema(t *testing.T) {
+	root := t.TempDir()
+	packageSource := createLibraryPackage(t, root, "app")
+	bundlePath := filepath.Join(root, libraryBundleFileName)
+	require.NoError(t, os.WriteFile(bundlePath, []byte(fmt.Sprintf(`
+uds { bundle_api_version = "uds.dev/v1alpha1" }
+metadata {
+  name = "artifact-schema-test"
+  version = "1.0.0"
+  values { schema = "values.schema.json" }
+}
+package "app" {
+  source = %q
+  signature_verification { verify = false }
+}
+`, packageSource)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "values.schema.json"), []byte(`{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["replicas"],
+  "properties": {"replicas": {"type": "integer"}}
+}`), 0o600))
+
+	config := libraryFixtureConfig(t)
+	created, err := bundle.Create(t.Context(), bundlePath, bundle.CreateOptions{
+		Config:  config,
+		Signing: bundle.SigningOptions{Mode: bundle.SigningModeUnsigned},
+	})
+	require.NoError(t, err)
+
+	source, err := bundle.PrepareDeploySource(t.Context(), iostreams.IOStreams{}, created.OutputPath, t.TempDir(), config.Options.Architecture)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, source.Close()) })
+
+	config.Variables = bundle.Variables{"replicas": "two"}
+	stop := errors.New("stopped before package deployment")
+	_, err = bundle.Deploy(t.Context(), source, bundle.DeployOptions{
+		Config: config,
+		BundleDeployHooks: bundle.BundleDeployHooks{PreDeploy: func(context.Context, *spec.UDSBundle, *bundle.DeployOptions) error {
+			return stop
+		}},
+	})
+	require.ErrorIs(t, err, bundle.ErrDeployBundle)
+	require.ErrorIs(t, err, bundle.ErrInvalidConfig)
+	require.NotErrorIs(t, err, stop)
+}
+
+func TestCreateRejectsInvalidDeclaredValuesSchema(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		schema            string
+		wantInvalidConfig bool
+	}{
+		{name: "missing schema"},
+		{name: "malformed schema", schema: `{`, wantInvalidConfig: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			packageSource := createLibraryPackage(t, root, "app")
+			bundlePath := filepath.Join(root, libraryBundleFileName)
+			require.NoError(t, os.WriteFile(bundlePath, []byte(fmt.Sprintf(`
+uds { bundle_api_version = "uds.dev/v1alpha1" }
+metadata {
+  name = "artifact-schema-test"
+  values { schema = "values.schema.json" }
+}
+package "app" {
+  source = %q
+  signature_verification { verify = false }
+}
+`, packageSource)), 0o600))
+			if tt.schema != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, "values.schema.json"), []byte(tt.schema), 0o600))
+			}
+
+			result, err := bundle.Create(t.Context(), bundlePath, bundle.CreateOptions{
+				Config:  libraryFixtureConfig(t),
+				Signing: bundle.SigningOptions{Mode: bundle.SigningModeUnsigned},
+			})
+			require.Nil(t, result)
+			require.ErrorIs(t, err, bundle.ErrCreateBundle)
+			if tt.wantInvalidConfig {
+				require.ErrorIs(t, err, bundle.ErrInvalidConfig)
+			}
 		})
 	}
 }
