@@ -25,6 +25,7 @@ import (
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/signing"
+	"github.com/zarf-dev/zarf/src/pkg/zoci"
 	"oras.land/oras-go/v2/content/file"
 )
 
@@ -40,12 +41,30 @@ type RemoteBundle struct {
 	SkipSignatureValidation bool
 }
 
+// openOverrideRepoForResume opens the resolved package digest in its own repository, not the bundle's.
+func (r *RemoteBundle) openOverrideRepoForResume(ctx context.Context) (*zoci.Remote, error) {
+	if _, overridden := r.bundleCfg.DevDeployOpts.Ref[r.Pkg.Name]; !config.Dev || !r.bundleCfg.DeployOpts.Resume || !overridden {
+		return nil, nil
+	}
+	platform := ocispec.Platform{Architecture: config.GetArch(), OS: oci.MultiOS}
+	return fetcher.NewZarfOCIRemote(ctx, r.Pkg.Repository+"@"+r.PkgManifestDigest.String(), platform)
+}
+
 // LoadPackage loads a Zarf package from a remote bundle
 func (r *RemoteBundle) LoadPackage(ctx context.Context, filter filters.ComponentFilterStrategy) (*layout.PackageLayout, []string, error) {
-	// todo: progress bar??
-	var err error
-
-	if config.Dev {
+	packageRemote, err := r.openOverrideRepoForResume(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if packageRemote != nil {
+		root, err := packageRemote.FetchRoot(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := packageRemote.PullPackage(ctx, r.TmpDir, config.CommonOptions.OCIConcurrency, root.Layers...); err != nil {
+			return nil, nil, err
+		}
+	} else if config.Dev {
 		if _, ok := r.bundleCfg.DevDeployOpts.Ref[r.Pkg.Name]; ok {
 			// create new oras remote for package
 			platform := ocispec.Platform{
@@ -105,19 +124,27 @@ func (r *RemoteBundle) LoadPackage(ctx context.Context, filter filters.Component
 
 // LoadPackageMetadata loads a Zarf package's metadata from a remote bundle
 func (r *RemoteBundle) LoadPackageMetadata(ctx context.Context, _ bool, _ bool) (api.Package, []string, error) {
-	root, err := r.Remote.FetchRoot(ctx)
+	remote := r.Remote
+	packageRemote, err := r.openOverrideRepoForResume(ctx)
 	if err != nil {
 		return api.Package{}, nil, err
 	}
-	pkgManifestDesc := root.Locate(r.PkgManifestDigest.Encoded())
-	if oci.IsEmptyDescriptor(pkgManifestDesc) {
-		return api.Package{}, nil, fmt.Errorf("zarf package %s with manifest digest %s not found", r.Pkg.Name, r.PkgManifestDigest)
+	if packageRemote != nil {
+		remote = packageRemote.OrasRemote
 	}
-
-	// look at Zarf pkg manifest, grab zarf.yaml desc and download it
-	pkgManifest, err := r.Remote.FetchManifest(ctx, pkgManifestDesc)
+	pkgManifest, err := remote.FetchRoot(ctx)
 	if err != nil {
 		return api.Package{}, nil, err
+	}
+	if packageRemote == nil {
+		pkgManifestDesc := pkgManifest.Locate(r.PkgManifestDigest.Encoded())
+		if oci.IsEmptyDescriptor(pkgManifestDesc) {
+			return api.Package{}, nil, fmt.Errorf("zarf package %s with manifest digest %s not found", r.Pkg.Name, r.PkgManifestDigest)
+		}
+		pkgManifest, err = remote.FetchManifest(ctx, pkgManifestDesc)
+		if err != nil {
+			return api.Package{}, nil, err
+		}
 	}
 
 	var zarfYAMLDesc ocispec.Descriptor
@@ -127,7 +154,7 @@ func (r *RemoteBundle) LoadPackageMetadata(ctx context.Context, _ bool, _ bool) 
 			break
 		}
 	}
-	pkgBytes, err := r.Remote.FetchLayer(ctx, zarfYAMLDesc)
+	pkgBytes, err := remote.FetchLayer(ctx, zarfYAMLDesc)
 	if err != nil {
 		return api.Package{}, nil, err
 	}
@@ -143,7 +170,7 @@ func (r *RemoteBundle) LoadPackageMetadata(ctx context.Context, _ bool, _ bool) 
 	// grab checksums.txt so we can validate pkg integrity
 	for _, layer := range pkgManifest.Layers {
 		if layer.Annotations[ocispec.AnnotationTitle] == config.ChecksumsTxt {
-			checksumBytes, err := r.Remote.FetchLayer(ctx, layer)
+			checksumBytes, err := remote.FetchLayer(ctx, layer)
 			if err != nil {
 				return api.Package{}, nil, err
 			}
@@ -159,7 +186,7 @@ func (r *RemoteBundle) LoadPackageMetadata(ctx context.Context, _ bool, _ bool) 
 	for _, layer := range pkgManifest.Layers {
 		switch layer.Annotations[ocispec.AnnotationTitle] {
 		case config.LegacySignature:
-			signatureBytes, err := r.Remote.FetchLayer(ctx, layer)
+			signatureBytes, err := remote.FetchLayer(ctx, layer)
 			if err != nil {
 				return api.Package{}, nil, err
 			}
@@ -167,7 +194,7 @@ func (r *RemoteBundle) LoadPackageMetadata(ctx context.Context, _ bool, _ bool) 
 				return api.Package{}, nil, err
 			}
 		case layout.Bundle:
-			bundleSigBytes, err := r.Remote.FetchLayer(ctx, layer)
+			bundleSigBytes, err := remote.FetchLayer(ctx, layer)
 			if err != nil {
 				return api.Package{}, nil, err
 			}

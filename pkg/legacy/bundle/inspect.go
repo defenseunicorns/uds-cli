@@ -237,6 +237,10 @@ func (b *Bundle) listVariables() error {
 }
 
 func (b *Bundle) getMetadata(pkg types.Package) (api.Package, error) {
+	return b.readPackageMetadata(pkg, false)
+}
+
+func (b *Bundle) readPackageMetadata(pkg types.Package, resume bool) (api.Package, error) {
 	// Fast path: metadata was pre-fetched for the whole bundle in a single
 	// pass. Verify and load it the same keyless-capable way as the non-cached
 	// path below, just against the directory the prefetcher already wrote so we
@@ -289,7 +293,9 @@ func (b *Bundle) getMetadata(pkg types.Package) (api.Package, error) {
 		if err != nil {
 			return api.Package{}, err
 		}
-		source, err := sources.NewFromLocation(*b.cfg, pkg, pkgTmp, verifyOpts, config.CommonOptions.SkipSignatureValidation, manifestDigest, nil)
+		sourceCfg := *b.cfg
+		sourceCfg.DeployOpts.Resume = resume
+		source, err := sources.NewFromLocation(sourceCfg, pkg, pkgTmp, verifyOpts, config.CommonOptions.SkipSignatureValidation, manifestDigest, nil)
 		if err != nil {
 			return api.Package{}, err
 		}

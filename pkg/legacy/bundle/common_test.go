@@ -22,6 +22,7 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/bundler/pusher"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/config"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/message"
+	"github.com/defenseunicorns/uds-cli/pkg/legacy/sources"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/types"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils/boci"
@@ -34,6 +35,7 @@ import (
 	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Verify Legacy v1alpha1 package compatibility.
 	"github.com/zarf-dev/zarf/src/api/v1beta1"
 	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/state"
 	"github.com/zarf-dev/zarf/src/pkg/zoci"
@@ -360,6 +362,54 @@ func TestCrossRegistryPackageWithImageLoadsFromBundle(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, sourceBytes, loadedBytes)
 	}
+
+	t.Run("resume uses the resolved dev override outside the bundle", func(t *testing.T) {
+		dev, insecure := config.Dev, config.CommonOptions.Insecure
+		config.Dev, config.CommonOptions.Insecure = true, true
+		t.Cleanup(func() { config.Dev, config.CommonOptions.Insecure = dev, insecure })
+
+		repo := strings.TrimSuffix(srcRef, ":v1")
+		override, err := zoci.NewRemote(ctx, repo+":v2", platform, options)
+		require.NoError(t, err)
+		checksums := pushPackageFile(nil, layout.Checksums)
+		yaml := pushPackageFile([]byte(`kind: ZarfPackageConfig
+metadata:
+  name: test
+  version: v2
+  aggregateChecksum: `+checksums.Digest.Encoded()+`
+components:
+  - name: main
+    required: true
+`), layout.ZarfYAML)
+		_, err = boci.ToOCIRemote(ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			Config:    packageConfig,
+			Layers:    []ocispec.Descriptor{yaml, checksums},
+		}, ocispec.MediaTypeImageManifest, override.OrasRemote)
+		require.NoError(t, err)
+
+		cfg := types.BundleConfig{
+			DeployOpts:    types.BundleDeployOptions{Source: provider.src, Resume: true},
+			DevDeployOpts: types.BundleDevDeployOptions{Ref: map[string]string{"test": "v2"}},
+		}
+		b := Bundle{cfg: &cfg}
+		pkg := loaded.Packages[0]
+		pkg.Repository = repo
+		pkg, err = b.setPackageRef(pkg)
+		require.NoError(t, err)
+		definition, err := b.readPackageMetadata(pkg, true)
+		require.NoError(t, err)
+		require.Equal(t, "v2", definition.Metadata.Version)
+
+		digest, err := packageManifestDigest(pkg)
+		require.NoError(t, err)
+		source, err := sources.NewFromLocation(cfg, pkg, t.TempDir(), nil, false, digest, nil)
+		require.NoError(t, err)
+		pkgLayout, _, err := source.LoadPackage(ctx, filters.ForDeploy(""))
+		require.NoError(t, err)
+		require.Equal(t, "v2", pkgLayout.Definition().Metadata.Version)
+		require.Equal(t, digest.String(), pkgLayout.Digest())
+	})
 }
 
 func TestPackageManifestDigest(t *testing.T) {

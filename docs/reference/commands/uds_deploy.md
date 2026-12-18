@@ -17,7 +17,7 @@ uds deploy [BUNDLE_TARBALL|OCI_REF] [flags]
       --force-conflicts[=true|false]           Force Helm to take ownership of conflicting fields during Server-Side Apply operations. Use when external tools (kubectl, HPAs, etc.) have modified resources. Defaults to false.
   -h, --help[=true|false]                      help for deploy
   -p, --packages stringArray                   Specify which zarf packages you would like to deploy from the bundle. By default all zarf packages in the bundle are deployed.
-  -r, --resume[=true|false]                    Only deploys packages from the bundle which haven't already been deployed
+  -r, --resume[=true|false]                    Deploy missing, failed, or changed packages
       --retries int                            Specify the number of retries for package deployments (applies to all pkgs in a bundle) (default 3)
       --set stringToString                     Specify deployment variables to set on the command line (KEY=value) (default [])
       --skip-architecture-check[=true|false]   Skip package-to-cluster architecture compatibility checks. Intended for development and testing; not recommended for production.
