@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/zarf-dev/zarf/src/pkg/logger"
 	"github.com/zarf-dev/zarf/src/pkg/state"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 
 	"github.com/spf13/viper"
 	"github.com/zarf-dev/zarf/src/config"
@@ -76,6 +76,7 @@ const (
 	// Package config keys
 
 	VPkgOCIConcurrency = "package.oci_concurrency"
+	VPkgOCIChunkSize   = "package.oci_chunk_size"
 
 	// Package registry TLS config keys
 
@@ -293,8 +294,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault(VLogLevel, "info")
 	v.SetDefault(VLogFormat, string(logger.FormatConsole))
 
-	// Package defaults that are non-zero values
+	// Package defaults
 	v.SetDefault(VPkgOCIConcurrency, zoci.DefaultConcurrency)
+	v.SetDefault(VPkgOCIChunkSize, int64(0))
 	v.SetDefault(VPkgRetries, config.ZarfDefaultRetries)
 
 	// Deploy opts that are non-zero values

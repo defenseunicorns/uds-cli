@@ -25,7 +25,7 @@ import (
 	"github.com/spf13/viper"
 	internalv1alpha1 "github.com/zarf-dev/zarf/src/internal/api/v1alpha1"
 	"github.com/zarf-dev/zarf/src/pkg/helpers"
-	"oras.land/oras-go/v2/registry"
+	"github.com/zarf-dev/zarf/src/pkg/oci/ref"
 
 	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/convert"
@@ -34,18 +34,20 @@ import (
 	"github.com/zarf-dev/zarf/src/config"
 	"github.com/zarf-dev/zarf/src/config/lang"
 	"github.com/zarf-dev/zarf/src/internal/cli/selection"
+	"github.com/zarf-dev/zarf/src/internal/format"
 	"github.com/zarf-dev/zarf/src/pkg/cluster"
 	"github.com/zarf-dev/zarf/src/pkg/images"
 	"github.com/zarf-dev/zarf/src/pkg/lint"
 	"github.com/zarf-dev/zarf/src/pkg/logger"
 	"github.com/zarf-dev/zarf/src/pkg/message"
+	"github.com/zarf-dev/zarf/src/pkg/oci/v2"
 	"github.com/zarf-dev/zarf/src/pkg/packager"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/signing"
 	"github.com/zarf-dev/zarf/src/pkg/state"
 	"github.com/zarf-dev/zarf/src/pkg/utils"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 )
 
 func newPackageCommand(architecture *architectureOptions) *cobra.Command {
@@ -69,6 +71,28 @@ func newPackageCommand(architecture *architectureOptions) *cobra.Command {
 	cmd.AddCommand(newPackageVerifyCommand(v, architecture))
 
 	return cmd
+}
+
+func addOCIChunkSizeFlag(cmd *cobra.Command, v *viper.Viper, size *int64) {
+	const flag = "oci-chunk-size"
+	var value string
+	cmd.Flags().StringVar(&value, flag, v.GetString(VPkgOCIChunkSize), lang.CmdPackageFlagOCIChunkSize)
+
+	preRun := cmd.PreRunE
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		bytes, err := format.ParseBytes(value)
+		if err == nil {
+			err = oci.ValidateBlobUploadChunkSize(bytes)
+		}
+		if err != nil {
+			return fmt.Errorf("invalid --%s %q: %w", flag, value, err)
+		}
+		*size = bytes
+		if preRun != nil {
+			return preRun(cmd, args)
+		}
+		return nil
+	}
 }
 
 // flagGroupAnnotation is the pflag annotation key used to assign a flag to a named
@@ -223,6 +247,7 @@ type packageCreateOptions struct {
 	registryOverrides       []string
 	flavor                  string
 	ociConcurrency          int
+	ociChunkSize            int64
 	skipVersionCheck        bool
 	withBuildMachineInfo    bool
 	packageSigningFlags
@@ -247,6 +272,7 @@ func newPackageCreateCommand(v *viper.Viper, architecture *architectureOptions) 
 	// Always require confirm flag (no viper)
 	cmd.Flags().BoolVarP(&o.confirm, "confirm", "c", false, lang.CmdPackageCreateFlagConfirm)
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 
 	cmd.Flags().StringVarP(&o.output, "output", "o", v.GetString(VPkgCreateOutput), lang.CmdPackageCreateFlagOutput)
 
@@ -372,6 +398,7 @@ func (o *packageCreateOptions) run(cmd *cobra.Command, args []string) error {
 		SBOMOut:                 o.sbomOutput,
 		SkipSBOM:                o.skipSBOM,
 		OCIConcurrency:          o.ociConcurrency,
+		BlobUploadChunkSize:     o.ociChunkSize,
 		DifferentialPackagePath: o.differentialPackagePath,
 		RemoteOptions:           defaultRemoteOptions(),
 		CachePath:               cachePath,
@@ -410,6 +437,7 @@ type packageDeployOptions struct {
 	skipArchitectureCheck      bool
 	skipVersionCheck           bool
 	ociConcurrency             int
+	ociChunkSize               int64
 	packageVerifyFlags
 	sourceRegistryTLS registryTLSFiles
 }
@@ -431,6 +459,7 @@ func newPackageDeployCommand(v *viper.Viper, architecture *architectureOptions) 
 	// Always require confirm flag (no viper)
 	cmd.Flags().BoolVarP(&o.confirm, "confirm", "c", false, lang.CmdPackageDeployFlagConfirm)
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 
 	// Always require take-ownership flag (no viper)
 	cmd.Flags().BoolVar(&o.takeOwnership, "take-ownership", false, lang.CmdPackageDeployFlagTakeOwnership)
@@ -534,6 +563,7 @@ func (o *packageDeployOptions) run(cmd *cobra.Command, args []string) (err error
 		Timeout:                    o.timeout,
 		Retries:                    o.retries,
 		OCIConcurrency:             o.ociConcurrency,
+		BlobUploadChunkSize:        o.ociChunkSize,
 		RemoteOptions:              defaultRemoteOptions(),
 		IsInteractive:              !o.confirm,
 		SkipValuesSchemaValidation: o.skipValuesSchemaValidation,
@@ -699,6 +729,7 @@ type packageMirrorResourcesOptions struct {
 	gitServer          state.GitServerInfo
 	registryInfo       state.RegistryInfo
 	ociConcurrency     int
+	ociChunkSize       int64
 	packageVerifyFlags
 	sourceRegistryTLS registryTLSFiles
 }
@@ -725,6 +756,7 @@ func newPackageMirrorResourcesCommand(v *viper.Viper, architecture *architecture
 	// Always require confirm flag (no viper)
 	cmd.Flags().BoolVarP(&o.confirm, "confirm", "c", false, lang.CmdPackageDeployFlagConfirm)
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 
 	cmd.Flags().StringVar(&o.shasum, "shasum", "", lang.CmdPackagePullFlagShasum)
 	cmd.Flags().BoolVar(&o.noImgChecksum, "no-img-checksum", false, lang.CmdPackageMirrorFlagNoChecksum)
@@ -841,11 +873,12 @@ func (o *packageMirrorResourcesOptions) run(cmd *cobra.Command, args []string) (
 			o.registryInfo = state.RegistryInfo
 		}
 		mirrorOpt := packager.ImagePushOptions{
-			Cluster:         c,
-			NoImageChecksum: o.noImgChecksum,
-			Retries:         o.retries,
-			OCIConcurrency:  o.ociConcurrency,
-			RemoteOptions:   defaultRemoteOptions(),
+			Cluster:             c,
+			NoImageChecksum:     o.noImgChecksum,
+			Retries:             o.retries,
+			OCIConcurrency:      o.ociConcurrency,
+			BlobUploadChunkSize: o.ociChunkSize,
+			RemoteOptions:       defaultRemoteOptions(),
 		}
 		err = packager.PushImagesToRegistry(ctx, pkgLayout, o.registryInfo, mirrorOpt)
 		if err != nil {
@@ -1812,6 +1845,7 @@ type packagePublishOptions struct {
 	flavor               string
 	retries              int
 	ociConcurrency       int
+	ociChunkSize         int64
 	skipVersionCheck     bool
 	withBuildMachineInfo bool
 	tag                  string
@@ -1834,6 +1868,7 @@ func newPackagePublishCommand(v *viper.Viper, architecture *architectureOptions)
 	}
 
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 	cmd.Flags().StringVarP(&o.flavor, "flavor", "f", v.GetString(VPkgCreateFlavor), lang.CmdPackagePublishFlagFlavor)
 	cmd.Flags().IntVar(&o.retries, "retries", v.GetInt(VPkgPublishRetries), lang.CmdPackageFlagRetries)
 	cmd.Flags().StringVarP(&o.tag, "tag", "t", "", lang.CmdPackagePublishFlagTag)
@@ -1848,7 +1883,7 @@ func newPackagePublishCommand(v *viper.Viper, architecture *architectureOptions)
 
 func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 	packageSource := args[0]
-	packageDestination := zoci.NormalizeOCISource(args[1])
+	packageDestination := args[1]
 	ctx := cmd.Context()
 	l := logger.From(ctx)
 	v := getViper()
@@ -1857,19 +1892,47 @@ func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 		packageSource = zoci.NormalizeOCISource(packageSource)
 	}
 
-	if !helpers.IsOCIURL(packageDestination) {
+	if strings.Contains(packageDestination, "://") && !helpers.IsOCIURL(packageDestination) {
 		return errors.New("registry must be a valid OCI reference")
 	}
 
-	// Destination Repository
-	parts := strings.Split(strings.TrimPrefix(packageDestination, helpers.OCIURLPrefix), "/")
-	dstRef := registry.Reference{
-		Registry:   parts[0],
-		Repository: strings.Join(parts[1:], "/"),
-	}
-	err := dstRef.ValidateRegistry()
+	destination, err := ref.ParseNamespace(packageDestination)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid publishing destination: %w", err)
+	}
+
+	destinationTLS, err := o.destinationRegistryTLS.readForOCI(helpers.OCIURLPrefix + destination.String())
+	if err != nil {
+		return fmt.Errorf("destination registry: %w", err)
+	}
+
+	if !isSkeletonPackage && helpers.IsOCIURL(packageSource) {
+		sourceTLS, err := o.sourceRegistryTLS.readForOCI(packageSource)
+		if err != nil {
+			return fmt.Errorf("source registry: %w", err)
+		}
+		ociOpts := packager.PublishFromOCIOptions{
+			SourceRegistryTLS:      sourceTLS,
+			DestinationRegistryTLS: destinationTLS,
+			OCIConcurrency:         o.ociConcurrency,
+			BlobUploadChunkSize:    o.ociChunkSize,
+			Architecture:           o.selectedArchitecture(),
+			RemoteOptions:          defaultRemoteOptions(),
+			Retries:                o.retries,
+			VerificationStrategy:   o.verify.toStrategy(),
+			VerifyBlobOptions:      o.buildVerifyBlobOptions(cmd, v),
+		}
+
+		srcRef, err := ref.Parse(packageSource)
+		if err != nil {
+			return err
+		}
+		dstRef, err := ref.NewReference(destination.Registry(), path.Join(destination.Path(), path.Base(srcRef.Repository())), o.tag, "")
+		if err != nil {
+			return fmt.Errorf("failed to validate destination registry: %w", err)
+		}
+
+		return packager.CopyPackageToRegistry(ctx, srcRef, dstRef, ociOpts)
 	}
 
 	cachePath, err := getCachePath(ctx)
@@ -1877,17 +1940,13 @@ func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	destinationTLS, err := o.destinationRegistryTLS.readForOCI(packageDestination)
-	if err != nil {
-		return fmt.Errorf("destination registry: %w", err)
-	}
-
-	// Skeleton package - call PublishSkeleton
+	// Publish a skeleton from a package definition.
 	if isSkeletonPackage {
 		skeletonOpts := packager.PublishSkeletonOptions{
 			DestinationRegistryTLS: destinationTLS,
 			Architecture:           o.selectedArchitecture(),
 			OCIConcurrency:         o.ociConcurrency,
+			BlobUploadChunkSize:    o.ociChunkSize,
 			Retries:                o.retries,
 			RemoteOptions:          defaultRemoteOptions(),
 			CachePath:              cachePath,
@@ -1896,7 +1955,7 @@ func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 			WithBuildMachineInfo:   o.withBuildMachineInfo,
 			Tag:                    o.tag,
 		}
-		pkgRef, err := packager.PublishSkeleton(ctx, packageSource, dstRef, skeletonOpts)
+		pkgRef, err := packager.PublishSkeletonToRegistry(ctx, packageSource, destination, skeletonOpts)
 		if err != nil {
 			return err
 		}
@@ -1910,53 +1969,15 @@ func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if helpers.IsOCIURL(packageSource) {
-		sourceTLS, err := o.sourceRegistryTLS.readForOCI(packageSource)
-		if err != nil {
-			return fmt.Errorf("source registry: %w", err)
-		}
-		ociOpts := packager.PublishFromOCIOptions{
-			SourceRegistryTLS:      sourceTLS,
-			DestinationRegistryTLS: destinationTLS,
-			OCIConcurrency:         o.ociConcurrency,
-			Architecture:           o.selectedArchitecture(),
-			RemoteOptions:          defaultRemoteOptions(),
-			Retries:                o.retries,
-		}
-
-		// source registry reference
-		trimmed := strings.TrimPrefix(packageSource, helpers.OCIURLPrefix)
-		srcRef, err := registry.ParseReference(trimmed)
-		if err != nil {
-			return err
-		}
-
-		// Grab the package name and append it to the ref.repository to ensure package name and tag/digest match
-		srcRepoParts := strings.Split(srcRef.Repository, "/")
-		srcPackageName := srcRepoParts[len(srcRepoParts)-1]
-
-		dstRef.Repository = path.Join(dstRef.Repository, srcPackageName)
-		dstRef.Reference = srcRef.Reference
-		if o.tag != "" {
-			dstRef.Reference = o.tag
-		}
-
-		return packager.PublishFromOCI(ctx, srcRef, dstRef, ociOpts)
-	}
-
-	// Establish default stance
-	verificationStrategy := o.verify.toStrategy()
-
-	loadOpt := packager.LoadOptions{
+	loadOpts := packager.LoadOptions{
 		VerifyBlobOptions:    o.buildVerifyBlobOptions(cmd, v),
-		VerificationStrategy: verificationStrategy,
-		Filter:               filters.Empty(),
+		VerificationStrategy: o.verify.toStrategy(),
 		Architecture:         o.selectedArchitecture(),
 		OCIConcurrency:       o.ociConcurrency,
 		RemoteOptions:        defaultRemoteOptions(),
 		CachePath:            cachePath,
 	}
-	pkgLayout, err := packager.LoadPackage(ctx, packageSource, loadOpt)
+	pkgLayout, err := packager.LoadPackage(ctx, packageSource, loadOpts)
 	if err != nil {
 		return fmt.Errorf("unable to load package: %w", err)
 	}
@@ -1965,26 +1986,27 @@ func (o *packagePublishOptions) run(cmd *cobra.Command, args []string) error {
 	}()
 
 	publishPackageOpts := packager.PublishPackageOptions{
-		OCIConcurrency: o.ociConcurrency,
-		Retries:        o.retries,
-		RemoteOptions:  defaultRemoteOptions(),
-		RegistryTLS:    destinationTLS,
-		Tag:            o.tag,
+		OCIConcurrency:      o.ociConcurrency,
+		BlobUploadChunkSize: o.ociChunkSize,
+		Retries:             o.retries,
+		RemoteOptions:       defaultRemoteOptions(),
+		RegistryTLS:         destinationTLS,
+		Tag:                 o.tag,
 	}
 
-	_, err = packager.PublishPackage(ctx, pkgLayout, dstRef, publishPackageOpts)
+	_, err = packager.PublishPackageToRegistry(ctx, pkgLayout, destination, publishPackageOpts)
 	return err
 }
 
 // printSkeletonImportExample prints components that import each component from the published skeleton.
 // It reads the definition back from the registry so it matches what was published without resolving imports again.
-func printSkeletonImportExample(ctx context.Context, pkgRef registry.Reference, remoteOpts zoci.RemoteClientOptions) error {
+func printSkeletonImportExample(ctx context.Context, pkgRef ref.Reference, remoteOpts zoci.RemoteClientOptions) error {
 	l := logger.From(ctx)
-	remote, err := zoci.NewRemote(ctx, pkgRef.String(), zoci.PlatformForSkeleton(), remoteOpts)
+	remote, err := zoci.NewRemote(ctx, pkgRef, zoci.PlatformForArch(v1alpha1.SkeletonArch), remoteOpts)
 	if err != nil {
 		return fmt.Errorf("unable to create remote for %s: %w", pkgRef, err)
 	}
-	pkg, err := remote.FetchZarfYAML(ctx)
+	pkg, err := remote.FetchPackageDefinition(ctx)
 	if err != nil {
 		return fmt.Errorf("unable to fetch the published package definition: %w", err)
 	}
@@ -1999,7 +2021,7 @@ func printSkeletonImportExample(ctx context.Context, pkgRef registry.Reference, 
 // skeletonImportExample returns components that import each component of pkg from the skeleton published at ref,
 // converted to v1alpha1 for user-facing serialization. Skeletons are v1alpha1-only, so this does not branch on
 // apiVersion like packageForDisplay.
-func skeletonImportExample(pkg api.Package, ref registry.Reference) []v1alpha1.ZarfComponent {
+func skeletonImportExample(pkg api.Package, ref ref.Reference) []v1alpha1.ZarfComponent {
 	ex := api.Package{Components: make([]api.Component, 0, len(pkg.Components))}
 	for _, c := range pkg.Components {
 		ex.Components = append(ex.Components, api.Component{
@@ -2087,6 +2109,7 @@ type packageSignOptions struct {
 	overwrite      bool
 	output         string
 	ociConcurrency int
+	ociChunkSize   int64
 	retries        int
 	confirm        bool
 	packageSigningFlags
@@ -2105,6 +2128,7 @@ func newPackageSignCommand(v *viper.Viper, architecture *architectureOptions) *c
 		Short:   lang.CmdPackageSignShort,
 		Long:    lang.CmdPackageSignLong,
 		Example: lang.CmdPackageSignExample,
+		PreRunE: o.preRunE,
 		RunE:    o.run,
 	}
 
@@ -2127,6 +2151,7 @@ func newPackageSignCommand(v *viper.Viper, architecture *architectureOptions) *c
 	cmd.Flags().BoolVar(&o.overwrite, "overwrite", v.GetBool(VPkgSignOverwrite), lang.CmdPackageSignFlagOverwrite)
 	cmd.Flags().StringVarP(&o.publicKeyPath, "key", "k", v.GetString(VPkgPublicKey), lang.CmdPackageSignFlagKey)
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 	cmd.Flags().IntVar(&o.retries, "retries", v.GetInt(VPkgRetries), lang.CmdPackageFlagRetries)
 	o.verify = verifyModeIfPossible
 	cmd.Flags().VarP(&o.verify, "verify", "", lang.CmdPackageFlagVerify)
@@ -2159,25 +2184,24 @@ func (o *packageSignOptions) run(cmd *cobra.Command, args []string) error {
 		if helpers.IsOCIURL(packageSource) {
 			// For OCI sources, default to publishing back to the same OCI location
 			// Extract the repository portion (without package name and tag) from source
-			trimmed := strings.TrimPrefix(packageSource, helpers.OCIURLPrefix)
-			srcRef, err := registry.ParseReference(trimmed)
+			srcRef, err := ref.Parse(packageSource)
 			if err != nil {
 				return fmt.Errorf("failed to parse source OCI reference: %w", err)
 			}
-			if srcRef.ValidateReferenceAsTag() == nil {
-				publishTag = srcRef.Reference
+			if srcRef.Digest() == "" {
+				publishTag = srcRef.Tag()
 			}
 
 			// Extract repository path without the package name
 			// e.g., "registry.com/namespace/package:tag" -> "registry.com/namespace"
-			repoParts := strings.Split(srcRef.Repository, "/")
+			repoParts := strings.Split(srcRef.Repository(), "/")
 			if len(repoParts) > 1 {
 				// Remove the last part (package name)
 				repoPath := strings.Join(repoParts[:len(repoParts)-1], "/")
-				outputDest = helpers.OCIURLPrefix + srcRef.Registry + "/" + repoPath
+				outputDest = helpers.OCIURLPrefix + srcRef.Registry() + "/" + repoPath
 			} else {
 				// Package is directly under registry (no namespace)
-				outputDest = helpers.OCIURLPrefix + srcRef.Registry
+				outputDest = helpers.OCIURLPrefix + srcRef.Registry()
 			}
 		} else {
 			// For file sources, use the same directory as the source
@@ -2219,19 +2243,23 @@ func (o *packageSignOptions) run(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	signed := pkgLayout.IsSigned()
+	if pkgLayout.IsSigned() && !o.overwrite {
+		return errors.New("package is already signed, use --overwrite to re-sign")
+	}
 
-	// To prevent a warning for package not being signed - we'll only run verification when enforced
-	if signed {
-		if o.verify == verifyModeAlways {
-			verifyOpts := o.buildVerifyBlobOptions(cmd, getViper())
-			err = pkgLayout.VerifyPackageSignature(ctx, *verifyOpts)
-			if err != nil {
-				return err
+	// Verification follows the same rules as loading a package: if-possible tolerates only
+	// missing material, while a failed verification or material supplied for an unsigned
+	// package is always fatal.
+	if o.verify != verifyModeNever {
+		verifyOpts := o.buildVerifyBlobOptions(cmd, getViper())
+		if err := pkgLayout.VerifyPackageSignature(ctx, *verifyOpts); err != nil {
+			if o.verify == verifyModeAlways || !errors.Is(err, layout.ErrNoVerificationMaterial) {
+				return fmt.Errorf("existing package signature verification failed: %w", err)
 			}
-		}
-		if !o.overwrite {
-			return errors.New("package is already signed, use --overwrite to re-sign")
+			// An unsigned package with no material is the normal first-sign case; stay quiet.
+			if pkgLayout.IsSigned() {
+				l.Warn("existing package signature not verified before re-signing", "reason", err.Error())
+			}
 		}
 	}
 
@@ -2248,18 +2276,18 @@ func (o *packageSignOptions) run(cmd *cobra.Command, args []string) error {
 	}
 
 	if helpers.IsOCIURL(outputDest) {
-		var dstRef registry.Reference
-		dstRef.Registry, dstRef.Repository, _ = strings.Cut(strings.TrimPrefix(outputDest, helpers.OCIURLPrefix), "/")
-		if err := dstRef.ValidateRegistry(); err != nil {
+		destination, err := ref.ParseNamespace(outputDest)
+		if err != nil {
 			return fmt.Errorf("invalid destination OCI reference: %w", err)
 		}
 		l.Info("signing and publishing package to OCI registry", "destination", outputDest)
-		_, err = packager.PublishPackage(ctx, pkgLayout, dstRef, packager.PublishPackageOptions{
-			OCIConcurrency: o.ociConcurrency,
-			Retries:        o.retries,
-			RemoteOptions:  defaultRemoteOptions(),
-			RegistryTLS:    destinationTLS,
-			Tag:            publishTag,
+		_, err = packager.PublishPackageToRegistry(ctx, pkgLayout, destination, packager.PublishPackageOptions{
+			OCIConcurrency:      o.ociConcurrency,
+			BlobUploadChunkSize: o.ociChunkSize,
+			Retries:             o.retries,
+			RemoteOptions:       defaultRemoteOptions(),
+			RegistryTLS:         destinationTLS,
+			Tag:                 publishTag,
 		})
 		return err
 	}
@@ -2291,6 +2319,7 @@ func newPackageVerifyCommand(v *viper.Viper, architecture *architectureOptions) 
 		Short:   lang.CmdPackageVerifyShort,
 		Long:    lang.CmdPackageVerifyLong,
 		Example: lang.CmdPackageVerifyExample,
+		PreRunE: o.preRunE,
 		RunE:    o.run,
 	}
 
@@ -2567,11 +2596,54 @@ func (f *packageVerifyFlags) validateKeylessVerifyTlog(cmd *cobra.Command, v *vi
 // It is promoted to embedding structs automatically, so no per-command wrapper is needed.
 func (f *packageVerifyFlags) preRunE(cmd *cobra.Command, _ []string) error {
 	v := getViper()
-	// Apply viper default for --verify when the flag was not set on the CLI.
-	if !cmd.Flags().Changed("verify") && v.IsSet(VPkgVerify) {
+	// Apply viper default for --verify when the flag was not set on the CLI. Commands without
+	// a --verify flag (package verify, component verify) always verify and ignore the config value.
+	if cmd.Flags().Lookup("verify") != nil && !cmd.Flags().Changed("verify") && v.IsSet(VPkgVerify) {
 		if err := f.verify.Set(v.GetString(VPkgVerify)); err != nil {
 			return fmt.Errorf("invalid package.verify config value %q: %w", v.GetString(VPkgVerify), err)
 		}
+	}
+	return f.validateVerifyInputs(cmd)
+}
+
+// verifyMaterialFlags identify the signer; providing any of them on the CLI requests verification.
+var verifyMaterialFlags = []string{"key", "certificate-identity", "certificate-identity-regexp", "certificate-oidc-issuer", "certificate-oidc-issuer-regexp"}
+
+// validateVerifyInputs rejects verification inputs that signal intent to verify but cannot verify
+// anything, so the if-possible mode never silently skips verification the user asked for.
+func (f *packageVerifyFlags) validateVerifyInputs(cmd *cobra.Command) error {
+	if f.verify == verifyModeNever {
+		for _, name := range verifyMaterialFlags {
+			if cmd.Flags().Changed(name) {
+				logger.From(cmd.Context()).Warn("signature verification is disabled by --verify=never; ignoring verification flag", "flag", "--"+name)
+			}
+		}
+		return nil
+	}
+
+	// An explicitly empty value is usually an unset variable (e.g. --key "$PUBKEY").
+	for _, name := range append([]string{"trusted-root"}, verifyMaterialFlags...) {
+		if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed && fl.Value.String() == "" {
+			return fmt.Errorf("--%s was set to an empty value", name)
+		}
+	}
+
+	hasIdentity := f.certificateIdentity != "" || f.certificateIdentityRegexp != ""
+	hasIssuer := f.certificateOIDCIssuer != "" || f.certificateOIDCIssuerRegexp != ""
+	if hasIdentity != hasIssuer {
+		return errors.New("--certificate-identity (or --certificate-identity-regexp) and --certificate-oidc-issuer (or --certificate-oidc-issuer-regexp) must be provided together")
+	}
+	if f.publicKeyPath != "" || hasIdentity {
+		return nil
+	}
+
+	// Options that only tune verification are an explicit request to verify when set on the CLI.
+	// Config-file values are site-wide defaults and must not block loading unsigned packages.
+	tuned := cmd.Flags().Changed("trusted-root") ||
+		(cmd.Flags().Changed("use-signed-timestamps") && f.useSignedTimestamps) ||
+		(cmd.Flags().Changed("insecure-ignore-tlog") && !f.insecureIgnoreTlog)
+	if tuned {
+		return errors.New("--trusted-root, --use-signed-timestamps, and --insecure-ignore-tlog=false require --key or --certificate-identity with --certificate-oidc-issuer")
 	}
 	return nil
 }
