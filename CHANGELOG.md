@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.44.0](https://github.com/defenseunicorns/uds-cli/compare/v0.43.0...v0.44.0) (2026-12-18)
+
+
+### Features
+
+* add uds package mod diff ([#1626](https://github.com/defenseunicorns/uds-cli/issues/1626)) ([cdbf90e](https://github.com/defenseunicorns/uds-cli/commit/cdbf90e05e98ce0393500347bb0f8e56becd97c3))
+* **next:** bundle lint command ([#1646](https://github.com/defenseunicorns/uds-cli/issues/1646)) ([8f73e13](https://github.com/defenseunicorns/uds-cli/commit/8f73e135fe83c23a5102f2a7ca0717abb42bebc9))
+* support locals in bundle defaults and config ([#1652](https://github.com/defenseunicorns/uds-cli/issues/1652)) ([bc7f142](https://github.com/defenseunicorns/uds-cli/commit/bc7f1420d36671d98f9a4747fdcb586323e6bbd2))
+
+
+### Bug Fixes
+
+* **CLI-415:** resolve file() from the config directory ([#1662](https://github.com/defenseunicorns/uds-cli/issues/1662)) ([b30fb51](https://github.com/defenseunicorns/uds-cli/commit/b30fb517bf63f7f7f74e79bfb951c63e1210519b))
+* file paths detected as oci references ([#1657](https://github.com/defenseunicorns/uds-cli/issues/1657)) ([a11a128](https://github.com/defenseunicorns/uds-cli/commit/a11a1280ea49e3133a7c50a0e3c8d94134dc0804))
+* show redacted package deployment errors in CLI Next ([#1661](https://github.com/defenseunicorns/uds-cli/issues/1661)) ([3cb418f](https://github.com/defenseunicorns/uds-cli/commit/3cb418f882c6b21f7963cfb3d9fefa631ecd600c))
+
+
+### Miscellaneous
+
+* **deps:** update application-deps ([#1666](https://github.com/defenseunicorns/uds-cli/issues/1666)) ([5ea6180](https://github.com/defenseunicorns/uds-cli/commit/5ea61804f668ddfed07f86293a2bfc3089917f76))
+* **deps:** update application-deps ([#1676](https://github.com/defenseunicorns/uds-cli/issues/1676)) ([a986d3e](https://github.com/defenseunicorns/uds-cli/commit/a986d3e863fd4b01be967ba0626dafd0489440fe))
+* **deps:** update module github.com/docker/docker-credential-helpers to v0.9.14 ([#1667](https://github.com/defenseunicorns/uds-cli/issues/1667)) ([e371461](https://github.com/defenseunicorns/uds-cli/commit/e371461348a5fdb935dfb03b7ef6145e3d89f213))
+* **deps:** update support dependencies to v1.35.1 ([#1679](https://github.com/defenseunicorns/uds-cli/issues/1679)) ([0263bb7](https://github.com/defenseunicorns/uds-cli/commit/0263bb7fe65438b6ef9056ec34e30d3698ed1d9b))
+* **deps:** update support dependencies to v2026.12.12 ([#1680](https://github.com/defenseunicorns/uds-cli/issues/1680)) ([77510cf](https://github.com/defenseunicorns/uds-cli/commit/77510cfd8af451fde9b53d8c70a783f824a56457))
+* **deps:** update support-deps ([#1654](https://github.com/defenseunicorns/uds-cli/issues/1654)) ([28f27cf](https://github.com/defenseunicorns/uds-cli/commit/28f27cff125bd203130f16cc75259dfa9b6ae699))
+* **deps:** update support-deps ([#1659](https://github.com/defenseunicorns/uds-cli/issues/1659)) ([0c56a08](https://github.com/defenseunicorns/uds-cli/commit/0c56a08427886916f2e855a0734033eb1d1a3b6c))
+* **deps:** update support-deps ([#1665](https://github.com/defenseunicorns/uds-cli/issues/1665)) ([76e4c82](https://github.com/defenseunicorns/uds-cli/commit/76e4c82475b7eccec0d37576537320f929e52b48))
+* **deps:** update support-deps ([#1677](https://github.com/defenseunicorns/uds-cli/issues/1677)) ([d663d2a](https://github.com/defenseunicorns/uds-cli/commit/d663d2ace0610923ef30d7496be9083f5080fcbe))
+* **deps:** update zarf to v1.1.1 ([#1670](https://github.com/defenseunicorns/uds-cli/issues/1670)) ([436a642](https://github.com/defenseunicorns/uds-cli/commit/436a642cc234adf691dd591bff6db413a8c2ab2c))
+* **deps:** update zarf to v1.2.0 ([#1678](https://github.com/defenseunicorns/uds-cli/issues/1678)) ([569ccdd](https://github.com/defenseunicorns/uds-cli/commit/569ccdd5ea551ded63b2915bd4bad5c7b2318753))
+* reduce CLI binary size by 10 percent ([#1660](https://github.com/defenseunicorns/uds-cli/issues/1660)) ([5c7530e](https://github.com/defenseunicorns/uds-cli/commit/5c7530e5d1b537cf7bbcc197c6dc2e75e5de65b1))
+
 ## [0.43.0](https://github.com/defenseunicorns/uds-cli/compare/v0.42.0...v0.43.0) (2026-12-07)
 
 
