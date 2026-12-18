@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/avast/retry-go/v4"
-	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/content/oci"
-	"oras.land/oras-go/v2/registry"
-	orasRemote "oras.land/oras-go/v2/registry/remote"
-	"oras.land/oras-go/v2/registry/remote/auth"
+	"github.com/oras-project/oras-go/v3"
+	ocistore "github.com/oras-project/oras-go/v3/content/oci"
+	orasRemote "github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/auth"
+	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
+	"github.com/zarf-dev/zarf/src/pkg/oci/ref"
+	"github.com/zarf-dev/zarf/src/pkg/oci/v2"
 
 	"github.com/zarf-dev/zarf/src/pkg/cluster"
 	"github.com/zarf-dev/zarf/src/pkg/helpers"
@@ -41,10 +43,16 @@ type PushOptions struct {
 	InsecureSkipTLSVerify bool
 	Cluster               *cluster.Cluster
 	ResponseHeaderTimeout time.Duration
+	// BlobUploadChunkSize sets the target chunk size in bytes for blob uploads.
+	// Zero disables chunking.
+	BlobUploadChunkSize int64
 }
 
 // Push pushes images to a registry.
 func Push(ctx context.Context, imageList []transform.Image, sourceDirectory string, registryInfo state.RegistryInfo, cfg PushOptions) error {
+	if err := oci.ValidateBlobUploadChunkSize(cfg.BlobUploadChunkSize); err != nil {
+		return err
+	}
 	start := time.Now()
 	if len(imageList) == 0 {
 		return fmt.Errorf("image list cannot be empty")
@@ -71,7 +79,7 @@ func Push(ctx context.Context, imageList []transform.Image, sourceDirectory stri
 	}
 	l := logger.From(ctx)
 
-	src, err := oci.NewWithContext(ctx, sourceDirectory)
+	src, err := ocistore.NewWithContext(ctx, sourceDirectory)
 	if err != nil {
 		return fmt.Errorf("failed to instantiate oci directory: %w", err)
 	}
@@ -79,7 +87,7 @@ func Push(ctx context.Context, imageList []transform.Image, sourceDirectory stri
 	err = retry.Do(func() error {
 		// reset concurrency to user-provided value on each component retry
 		ociConcurrency := cfg.OCIConcurrency
-		var registryRef registry.Reference
+		var registryRef ref.Reference
 		// Include tunnel connection in retry loop in case the port forward breaks, for example, a registry pod could spin down / restart
 		var tunnel *cluster.Tunnel
 		if cfg.Cluster != nil {
@@ -127,7 +135,7 @@ func Push(ctx context.Context, imageList []transform.Image, sourceDirectory stri
 				Transport: transport,
 			},
 			Cache: auth.NewCache(),
-			Credential: auth.StaticCredential(registryRef.Host(), auth.Credential{
+			CredentialFunc: credentials.StaticCredentialFunc(registryRef.Registry(), credentials.Credential{
 				Username: registryInfo.PushUsername,
 				Password: registryInfo.PushPassword,
 			}),
@@ -144,20 +152,23 @@ func Push(ctx context.Context, imageList []transform.Image, sourceDirectory stri
 		}
 
 		pushImage := func(srcName, dstName string) error {
-			remoteRepo := &orasRemote.Repository{
-				PlainHTTP: plainHTTP,
-				Client:    client,
-			}
-			remoteRepo.Reference, err = registry.ParseReference(dstName)
+			ref, err := ref.Parse(dstName)
 			if err != nil {
 				return fmt.Errorf("failed to parse ref %s: %w", dstName, err)
 			}
+			remoteRepo, err := orasRemote.NewRepository(ref.Registry() + "/" + ref.Repository())
+			if err != nil {
+				return err
+			}
+			remoteRepo.Registry.PlainHTTP = plainHTTP
+			remoteRepo.Registry.Client = client
+			remoteRepo.MaxChunkSize = cfg.BlobUploadChunkSize
 			if tunnel != nil {
 				return tunnel.Wrap(func() error {
-					return copyImage(ctx, src, remoteRepo, srcName, dstName, ociConcurrency)
+					return copyImage(ctx, src, remoteRepo, srcName, ref.GetReference(), ociConcurrency)
 				})
 			}
-			return copyImage(ctx, src, remoteRepo, srcName, dstName, ociConcurrency)
+			return copyImage(ctx, src, remoteRepo, srcName, ref.GetReference(), ociConcurrency)
 		}
 		pushed := []string{}
 		// Delete the images that were already successfully pushed so that they aren't attempted on the next retry
@@ -240,7 +251,7 @@ func Push(ctx context.Context, imageList []transform.Image, sourceDirectory stri
 	return nil
 }
 
-func copyImage(ctx context.Context, src *oci.Store, remote oras.Target, srcName string, dstName string, concurrency int) error {
+func copyImage(ctx context.Context, src *ocistore.Store, remote oras.Target, srcName string, dstName string, concurrency int) error {
 	fetchOpts := oras.DefaultFetchBytesOptions
 	desc, b, err := oras.FetchBytes(ctx, src, srcName, fetchOpts)
 	if err != nil {
@@ -266,24 +277,21 @@ func copyImage(ctx context.Context, src *oci.Store, remote oras.Target, srcName 
 	copyOpts := oras.DefaultCopyOptions
 	copyOpts.Concurrency = concurrency
 
-	trackedRemote := NewTrackedTarget(remote, size, DefaultReport(logger.From(ctx), "image push in progress", srcName))
-	trackedRemote.StartReporting(ctx)
-	defer trackedRemote.StopReporting()
-	_, err = oras.Copy(ctx, src, srcName, trackedRemote.CopyTarget(), dstName, copyOpts)
+	report := oci.DefaultReport(logger.From(ctx), "image push in progress", srcName)
+	err = oci.WithCopyProgress(ctx, remote, size, report, func(target oras.Target) error {
+		_, err := oras.Copy(ctx, src, srcName, target, dstName, copyOpts)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("failed to push image %s: %w", srcName, err)
 	}
 	return nil
 }
 
-// parse registry reference returns a registry.Reference with only the host if the registry URL only contains a host
-// otherwise calls registry.ParseReference()
-func parseRegistryReference(registryURL string) (registry.Reference, error) {
-	parts := strings.SplitN(registryURL, "/", 2)
-	if len(parts) == 1 {
-		return registry.Reference{
-			Registry: registryURL,
-		}, nil
+// parseRegistryReference also accepts a registry address without a repository.
+func parseRegistryReference(registryURL string) (ref.Reference, error) {
+	if !strings.Contains(registryURL, "/") {
+		return ref.NewReference(registryURL, "", "", "")
 	}
-	return registry.ParseReference(registryURL)
+	return ref.Parse(registryURL)
 }

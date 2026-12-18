@@ -12,7 +12,7 @@ metadata {
 }
 
 package "init" {
-  source = "oci://ghcr.io/zarf-dev/packages/init:v1.1.1"
+  source = "oci://ghcr.io/zarf-dev/packages/init:v1.2.0"
 
   signature_verification {
     verify = false

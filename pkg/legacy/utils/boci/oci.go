@@ -21,12 +21,12 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/zarf-dev/zarf/src/api"
-	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Legacy OCI handling supports the v1alpha1 resource layout.
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	"github.com/zarf-dev/zarf/src/api/v1alpha1"    //nolint:staticcheck // Legacy OCI handling supports the v1alpha1 resource layout.
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/transform"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content"
 	ocistore "oras.land/oras-go/v2/content/oci"

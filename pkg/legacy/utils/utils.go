@@ -30,11 +30,11 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 	"github.com/zarf-dev/zarf/src/api"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"github.com/zarf-dev/zarf/src/pkg/packager"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/signing"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"oras.land/oras-go/v2/content"
 )
 

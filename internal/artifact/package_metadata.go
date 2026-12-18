@@ -17,9 +17,9 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/zarf-dev/zarf/src/api"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Match ORAS v2 read errors when classifying metadata failures.
 	zarflayout "github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Match ORAS v2 read errors when classifying metadata failures.
 	"oras.land/oras-go/v2/content"
 )
 

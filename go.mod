@@ -33,7 +33,7 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/zarf-dev/zarf v1.1.1
+	github.com/zarf-dev/zarf v1.2.0
 	github.com/zclconf/go-cty v1.20.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/sync v0.25.0
@@ -433,6 +433,7 @@ require (
 	github.com/opencontainers/runtime-spec v1.3.0 // indirect
 	github.com/opencontainers/selinux v1.15.1 // indirect
 	github.com/openvex/go-vex v0.2.7 // indirect
+	github.com/oras-project/oras-go/v3 v3.1.0 // indirect
 	github.com/otiai10/copy v1.14.1 // indirect
 	github.com/otiai10/mint v1.6.3 // indirect
 	github.com/owenrumney/go-sarif v1.1.2-0.20231003122901-1000f5e05554 // indirect
@@ -591,13 +592,13 @@ require (
 	howett.net/plist v1.0.1 // indirect
 	k8s.io/apiextensions-apiserver v0.37.2 // indirect
 	k8s.io/apiserver v0.37.2 // indirect
-	k8s.io/cli-runtime v0.37.3 // indirect
-	k8s.io/component-base v0.37.3 // indirect
-	k8s.io/component-helpers v0.37.3 // indirect
+	k8s.io/cli-runtime v0.37.4 // indirect
+	k8s.io/component-base v0.37.4 // indirect
+	k8s.io/component-helpers v0.37.4 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
-	k8s.io/kubectl v0.37.3 // indirect
-	k8s.io/metrics v0.37.3 // indirect
+	k8s.io/kubectl v0.37.4 // indirect
+	k8s.io/metrics v0.37.4 // indirect
 	k8s.io/streaming v0.37.4 // indirect
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd // indirect
 	modernc.org/libc v1.79.0 // indirect

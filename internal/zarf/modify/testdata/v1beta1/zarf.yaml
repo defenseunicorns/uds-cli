@@ -11,6 +11,12 @@ components:
   - name: app
     selector:
       flavor: offline
+    charts:
+      - name: app
+        namespace: default
+        local:
+          path: chart
+        skipCRDs: true
     files:
       - source: payload.txt
         destination: /tmp/payload.txt

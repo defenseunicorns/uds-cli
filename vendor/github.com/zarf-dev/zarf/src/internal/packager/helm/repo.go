@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,7 @@ import (
 	repov1 "helm.sh/helm/v4/pkg/repo/v1"
 
 	retry "github.com/avast/retry-go/v4"
-	orasRegistry "oras.land/oras-go/v2/registry"
+	"github.com/zarf-dev/zarf/src/pkg/oci/ref"
 
 	"github.com/zarf-dev/zarf/src/config"
 	"github.com/zarf-dev/zarf/src/config/lang"
@@ -49,11 +50,11 @@ func negotiateChartPlainHTTP(ctx context.Context, ociURL string, remoteOptions t
 	if !remoteOptions.PlainHTTP {
 		return false, nil
 	}
-	ref, err := orasRegistry.ParseReference(strings.TrimPrefix(ociURL, helpers.OCIURLPrefix))
+	ref, err := ref.Parse(ociURL)
 	if err != nil {
 		return false, fmt.Errorf("unable to parse chart url %q: %w", ociURL, err)
 	}
-	plainHTTP, err := ocischeme.From(ctx).UsePlainHTTP(ctx, ref.Registry, ocischeme.ProbeOptions{InsecureSkipTLSVerify: remoteOptions.InsecureSkipTLSVerify})
+	plainHTTP, err := ocischeme.From(ctx).UsePlainHTTP(ctx, ref.Registry(), ocischeme.ProbeOptions{InsecureSkipTLSVerify: remoteOptions.InsecureSkipTLSVerify})
 	if err != nil {
 		return false, fmt.Errorf("unable to reach chart registry for %q: %w", ociURL, err)
 	}
@@ -302,6 +303,21 @@ func DownloadPublishedChart(ctx context.Context, chart api.Chart, paths layout.C
 		regClient, err = registry.NewClient(clientOpts...)
 		if err != nil {
 			return fmt.Errorf("unable to create the new registry client: %w", err)
+		}
+		if strings.Contains(chartURL, "@") {
+			chartRefURL, err := url.Parse(chartURL)
+			if err != nil {
+				return fmt.Errorf("unable to parse OCI chart reference: %w", err)
+			}
+			// Validate any tag against the manifest digest, then use the digest-only
+			// URL so Helm does not compare the manifest digest with the chart archive.
+			// https://github.com/helm/helm/issues/33052
+			_, chartRefURL, err = regClient.ValidateReference(chartURL, pull.Version, chartRefURL)
+			if err != nil {
+				return fmt.Errorf("unable to resolve OCI chart reference: %w", err)
+			}
+			chartURL = chartRefURL.String()
+			pull.Version = ""
 		}
 	}
 

@@ -11,10 +11,11 @@ import (
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	udsoci "github.com/defenseunicorns/uds-cli/internal/oci"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/zarf-dev/zarf/src/pkg/oci"
+	"github.com/zarf-dev/zarf/src/pkg/oci/spec"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Package ingestion copies from an ORAS v2 source.
+	zociv2 "github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 	"oras.land/oras-go/v2/registry"
 )
@@ -36,7 +37,7 @@ func (s *remoteSource) LoadPackageSpec(ctx context.Context, filter filters.Compo
 	if err != nil {
 		return nil, fmt.Errorf("fetching root manifest for %q: %w: %w", s.ref, ErrFetchRootManifest, err)
 	}
-	definition, _, err := filteredPackageDefinition(ctx, root, remote, filter)
+	definition, _, err := filteredPackageDefinition(ctx, &root.Manifest, remote, filter)
 	if err != nil {
 		return nil, fmt.Errorf("loading package specification for %q: %w", s.ref, err)
 	}
@@ -64,7 +65,7 @@ func (s *remoteSource) resolvedReference() (string, error) {
 }
 
 func (s *remoteSource) newZociRemoteForRef(ctx context.Context, ref string) (*zoci.Remote, error) {
-	platform := ocispec.Platform{Architecture: s.arch, OS: oci.MultiOS}
+	platform := ocispec.Platform{Architecture: s.arch, OS: zociv2.MultiOS}
 	plainHTTP, err := udsoci.ResolvePlainHTTP(ctx, ref, bundleinternal.ConfigOptions{PlainHTTP: s.opts.PlainHTTP, SkipTLSVerify: s.opts.SkipTLSVerify}, nil)
 	if err != nil {
 		return nil, err
@@ -110,21 +111,21 @@ func (s *remoteSource) resolveFilteredLayers(ctx context.Context, filter filters
 
 	layers := root.Layers
 	isPartial := false
-	if !oci.IsEmptyDescriptor(root.Locate(layout.ZarfYAML)) {
-		layers, isPartial, err = selectZarfLayers(ctx, root, remote, filter)
+	if !spec.IsEmptyDescriptor(spec.LocateLayer(&root.Manifest, layout.ZarfYAML)) {
+		layers, isPartial, err = selectZarfLayers(ctx, &root.Manifest, remote, filter)
 		if err != nil {
 			return nil, fmt.Errorf("resolving layers for %q: %w: %w", s.ref, ErrResolvePackageLayers, err)
 		}
 	}
 	s.streams.Debug("resolved package layers", "ref", s.ref, "layers", len(layers), "partial", isPartial)
-	return &resolvedLayers{remote: remote, root: root, rootDesc: rootDesc, layers: layers, isPartial: isPartial}, nil
+	return &resolvedLayers{remote: remote, rootDesc: rootDesc, layers: layers, isPartial: isPartial}, nil
 }
 
 func (s *remoteSource) concurrency() int {
 	if s.opts.Concurrency > 0 {
 		return s.opts.Concurrency
 	}
-	return zoci.DefaultConcurrency
+	return zociv2.DefaultConcurrency
 }
 
 // PullFiltered pulls only the Zarf layers selected for the requested components.

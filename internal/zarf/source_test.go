@@ -12,7 +12,6 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	packageoci "github.com/zarf-dev/zarf/src/pkg/oci"
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/content/memory"
 )
@@ -35,12 +34,12 @@ components:
     required: true
   - name: optional
 `)
-	root := &packageoci.Manifest{Manifest: ocispec.Manifest{Layers: []ocispec.Descriptor{
+	root := &ocispec.Manifest{Layers: []ocispec.Descriptor{
 		push("zarf.yaml", zarfYAML),
 		push("checksums.txt", nil),
 		push("components/required.tar", []byte("required")),
 		push("components/optional.tar", []byte("optional")),
-	}}}
+	}}
 
 	layers, partial, err := selectZarfLayers(t.Context(), root, store, BuildComponentFilter(nil))
 	require.NoError(t, err)
@@ -79,11 +78,11 @@ metadata:
 components:
   - name: optional
 `)
-	root := &packageoci.Manifest{Manifest: ocispec.Manifest{Layers: []ocispec.Descriptor{
+	root := &ocispec.Manifest{Layers: []ocispec.Descriptor{
 		push("zarf.yaml", zarfYAML),
 		push("checksums.txt", nil),
 		push("components/optional.tar", []byte("optional")),
-	}}}
+	}}
 
 	layers, partial, err := selectZarfLayers(t.Context(), root, store, BuildComponentFilter(nil))
 	require.NoError(t, err)

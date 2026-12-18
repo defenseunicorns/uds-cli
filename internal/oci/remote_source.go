@@ -13,8 +13,8 @@ import (
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Bundle transport still uses the ORAS v2 SDK.
+	"github.com/zarf-dev/zarf/src/pkg/zoci"        //nolint:staticcheck // Bundle transport still uses the ORAS v2 SDK.
 	oras "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry"

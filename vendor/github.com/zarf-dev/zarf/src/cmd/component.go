@@ -6,7 +6,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,8 +14,8 @@ import (
 	"github.com/zarf-dev/zarf/src/pkg/component"
 	"github.com/zarf-dev/zarf/src/pkg/helpers"
 	"github.com/zarf-dev/zarf/src/pkg/logger"
+	"github.com/zarf-dev/zarf/src/pkg/oci/ref"
 	"github.com/zarf-dev/zarf/src/pkg/signing"
-	"oras.land/oras-go/v2/registry"
 )
 
 func newComponentCommand() *cobra.Command {
@@ -34,6 +33,7 @@ func newComponentCommand() *cobra.Command {
 
 type componentPublishOptions struct {
 	ociConcurrency int
+	ociChunkSize   int64
 	retries        int
 	confirm        bool
 	packageSigningFlags
@@ -50,6 +50,7 @@ func newComponentPublishCommand(v *viper.Viper) *cobra.Command {
 	}
 
 	cmd.Flags().IntVar(&o.ociConcurrency, "oci-concurrency", v.GetInt(VPkgOCIConcurrency), lang.CmdPackageFlagConcurrency)
+	addOCIChunkSizeFlag(cmd, v, &o.ociChunkSize)
 	cmd.Flags().IntVar(&o.retries, "retries", v.GetInt(VPkgPublishRetries), lang.CmdPackageFlagRetries)
 	signingFlags := newSigningFlagSet(v, &o.packageSigningFlags, packageSigningViperKeys{
 		signingKey:         VPkgSignSigningKey,
@@ -72,17 +73,13 @@ func newComponentPublishCommand(v *viper.Viper) *cobra.Command {
 }
 
 func (o *componentPublishOptions) run(cmd *cobra.Command, args []string) error {
-	if !helpers.IsOCIURL(args[1]) {
-		return errors.New("registry must be prefixed with 'oci://'")
+	if strings.Contains(args[1], "://") && !helpers.IsOCIURL(args[1]) {
+		return errors.New("registry must be a valid OCI reference")
 	}
 
-	parts := strings.Split(strings.TrimPrefix(args[1], helpers.OCIURLPrefix), "/")
-	destination := registry.Reference{
-		Registry:   parts[0],
-		Repository: path.Join(parts[1:]...),
-	}
-	if err := destination.ValidateRegistry(); err != nil {
-		return err
+	destination, err := ref.ParseNamespace(args[1])
+	if err != nil {
+		return fmt.Errorf("invalid publishing destination: %w", err)
 	}
 	var signOpts *signing.SignManifestOptions
 	if o.keyless || o.signingKeyPath != "" || o.identityToken != "" {
@@ -96,9 +93,10 @@ func (o *componentPublishOptions) run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = component.Publish(cmd.Context(), args[0], destination, component.PublishOptions{
+	_, err = component.PublishToRegistry(cmd.Context(), args[0], destination, component.PublishOptions{
 		CachePath:           cachePath,
 		OCIConcurrency:      o.ociConcurrency,
+		BlobUploadChunkSize: o.ociChunkSize,
 		Retries:             o.retries,
 		SignManifestOptions: signOpts,
 		RemoteOptions:       defaultRemoteOptions(),
@@ -150,8 +148,7 @@ func (o *componentSignOptions) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	componentSource := strings.TrimPrefix(args[0], helpers.OCIURLPrefix)
-	componentRef, err := registry.ParseReference(componentSource)
+	componentRef, err := ref.Parse(args[0])
 	if err != nil {
 		return fmt.Errorf("component source must be a published OCI reference: %w", err)
 	}
@@ -188,6 +185,7 @@ func newComponentVerifyCommand(v *viper.Viper) *cobra.Command {
 		Short:   lang.CmdComponentVerifyShort,
 		Long:    lang.CmdComponentVerifyLong,
 		Example: lang.CmdComponentVerifyExample,
+		PreRunE: o.preRunE,
 		RunE:    o.run,
 	}
 
@@ -202,8 +200,7 @@ func newComponentVerifyCommand(v *viper.Viper) *cobra.Command {
 }
 
 func (o *componentVerifyOptions) run(cmd *cobra.Command, args []string) error {
-	componentSource := strings.TrimPrefix(args[0], helpers.OCIURLPrefix)
-	componentRef, err := registry.ParseReference(componentSource)
+	componentRef, err := ref.Parse(args[0])
 	if err != nil {
 		return fmt.Errorf("component source must be a published OCI reference: %w", err)
 	}

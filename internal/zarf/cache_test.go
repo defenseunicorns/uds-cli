@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zarf-dev/zarf/src/pkg/cluster"
-	"github.com/zarf-dev/zarf/src/pkg/oci"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // The registry fixture exercises the ORAS v2 SDK used by UDS.
+	zociv2 "github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 )
 
@@ -246,9 +246,9 @@ func TestRemovePackageUsesConfiguredCache(t *testing.T) {
 
 	// Publish the same package without checksum metadata. Cached zarf.yaml is
 	// not enough: the original upstream loader must still reject this package.
-	root, err := pkgLayout.Manifest()
+	root, err := pkgLayout.OCIManifest()
 	require.NoError(t, err)
-	malformed := root.Manifest
+	malformed := *root
 	malformed.Layers = nil
 	for _, layer := range root.Layers {
 		if layer.Annotations[ocispec.AnnotationTitle] != layout.Checksums {
@@ -257,7 +257,7 @@ func TestRemovePackageUsesConfiguredCache(t *testing.T) {
 	}
 	data, err := json.Marshal(malformed)
 	require.NoError(t, err)
-	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: runtime.GOARCH, OS: oci.MultiOS}, zoci.RemoteClientOptions{})
+	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: runtime.GOARCH, OS: zociv2.MultiOS}, zoci.RemoteClientOptions{})
 	require.NoError(t, err)
 	desc := udsoci.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, data)
 	require.NoError(t, udsoci.PushReferenceBytes(t.Context(), remote.Repo(), desc, data, "1.0.0"))
@@ -275,7 +275,7 @@ func pushCacheTestPackage(t *testing.T, serverURL string) (string, *layout.Packa
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
 	ref := strings.TrimPrefix(strings.TrimPrefix(serverURL, "http://"), "https://") + "/cache/package:1.0.0"
-	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: runtime.GOARCH, OS: oci.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: !strings.HasPrefix(serverURL, "https://")}})
+	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: runtime.GOARCH, OS: zociv2.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: !strings.HasPrefix(serverURL, "https://")}})
 	require.NoError(t, err)
 	_, err = remote.PushPackage(t.Context(), pkgLayout, zoci.PublishOptions{OCIConcurrency: 1})
 	require.NoError(t, err)

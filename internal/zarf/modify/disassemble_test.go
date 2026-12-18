@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/defenseunicorns/pkg/helpers/v2"
-	packageoci "github.com/defenseunicorns/pkg/oci"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	goyaml "github.com/goccy/go-yaml"
@@ -43,7 +42,8 @@ import (
 	"github.com/zarf-dev/zarf/src/pkg/packager/load"
 	zarfschema "github.com/zarf-dev/zarf/src/pkg/schema"
 	"github.com/zarf-dev/zarf/src/pkg/transform"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // The registry fixture exercises the ORAS v2 SDK used by UDS.
+	zociv2 "github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	zarftypes "github.com/zarf-dev/zarf/src/types"
 	yamlv3 "gopkg.in/yaml.v3"
 	chartloader "helm.sh/helm/v4/pkg/chart/v2/loader"
@@ -333,7 +333,7 @@ func TestDisassemblePullsOCIPackage(t *testing.T) {
 			pkgLayout := assembleTestPackage(t, sourceDir, load.DefinitionOptions{SkipVersionCheck: true}, assemble.AssembleOptions{SkipSBOM: true, OCIConcurrency: 1, CachePath: t.TempDir()})
 			t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
 			ref := strings.TrimPrefix(server.URL, "http://") + "/test/disassemble:1.0.0"
-			remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: tc.packageArchitecture, OS: packageoci.MultiOS}, zoci.RemoteClientOptions{
+			remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: tc.packageArchitecture, OS: zociv2.MultiOS}, zoci.RemoteClientOptions{
 				RemoteOptions: zarftypes.RemoteOptions{PlainHTTP: true},
 			})
 			require.NoError(t, err)
@@ -386,6 +386,9 @@ func TestDisassemblePreservesV1beta1Definition(t *testing.T) {
 	assert.Equal(t, "amd64", generatedBeta.Metadata.Architecture)
 	require.Len(t, generatedBeta.Components, 1)
 	component := generatedBeta.Components[0]
+	require.Len(t, component.Charts, 1)
+	require.NotNil(t, component.Charts[0].SkipCRDs)
+	assert.True(t, *component.Charts[0].SkipCRDs)
 	require.Len(t, component.Manifests, 1)
 	assert.Contains(t, component.Manifests[0].Kustomize.Files[0], "components/app/manifests/raw/kustomizations/0-kustomize")
 	assert.False(t, component.Manifests[0].Kustomize.AllowAnyDirectory)
@@ -398,6 +401,9 @@ func TestDisassemblePreservesV1beta1Definition(t *testing.T) {
 	reassembled := assembleTestPackage(t, outputDir, load.DefinitionOptions{Flavor: "offline", SkipVersionCheck: true}, assemble.AssembleOptions{Flavor: "offline", SkipSBOM: true})
 	defer func() { require.NoError(t, reassembled.Cleanup()) }()
 	assert.Equal(t, v1beta1.APIVersion, reassembled.Definition().GetAPIVersion())
+	require.Len(t, reassembled.Definition().Components, 1)
+	require.Len(t, reassembled.Definition().Components[0].Charts, 1)
+	assert.True(t, reassembled.Definition().Components[0].Charts[0].ShouldSkipCRDs())
 }
 
 func TestDisassembleRemovesDeprecatedMigrationFields(t *testing.T) {
@@ -453,7 +459,7 @@ func TestZarfPackageSchemaChangesRequireDisassemblyReview(t *testing.T) {
 		want   string
 	}{
 		{name: "v1alpha1", schema: zarfschema.GetV1Alpha1Schema(), want: "e46b466b366ba42fa171de0cf27302ced24c3b3416bcbaa8a1da93c2383dfd1b"}, //nolint:staticcheck // Track schema changes affecting v1alpha1 source preservation.
-		{name: "v1beta1", schema: zarfschema.GetV1Beta1Schema(), want: "0bc3f70ed80b6bbc76a2d17cf63583398fe73af801ff4a42fb732842aa564302"},
+		{name: "v1beta1", schema: zarfschema.GetV1Beta1Schema(), want: "d116448e28c846d8fb68ea8f1d70ad6957640cd71f499ab2a37490a2ac102990"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

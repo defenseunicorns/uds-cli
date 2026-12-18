@@ -18,7 +18,8 @@ import (
 	"github.com/zarf-dev/zarf/src/pkg/helpers"
 	"github.com/zarf-dev/zarf/src/pkg/images"
 	"github.com/zarf-dev/zarf/src/pkg/logger"
-	"github.com/zarf-dev/zarf/src/pkg/oci"
+	"github.com/zarf-dev/zarf/src/pkg/oci/ref"
+	"github.com/zarf-dev/zarf/src/pkg/oci/v2"
 	"github.com/zarf-dev/zarf/src/pkg/packager/assemble"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"github.com/zarf-dev/zarf/src/pkg/packager/load"
@@ -26,7 +27,7 @@ import (
 	"github.com/zarf-dev/zarf/src/pkg/signing"
 	"github.com/zarf-dev/zarf/src/pkg/state"
 	"github.com/zarf-dev/zarf/src/pkg/utils"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	"github.com/zarf-dev/zarf/src/types"
 )
 
@@ -46,6 +47,9 @@ type CreateOptions struct {
 	OCIConcurrency          int
 	CachePath               string
 	WithBuildMachineInfo    bool
+	// BlobUploadChunkSize sets the target chunk size in bytes for blob uploads.
+	// Zero disables chunking.
+	BlobUploadChunkSize int64
 	// RemoteOptions configures transport policy for sources and the destination.
 	types.RemoteOptions
 	// SourceRegistryTLS configures TLS for the OCI differential package source.
@@ -60,6 +64,9 @@ type CreateOptions struct {
 
 // Create takes a path to a directory containing a ZarfPackageConfig and returns the path to the created package
 func Create(ctx context.Context, packagePath string, output string, opts CreateOptions) (_ string, err error) {
+	if err := oci.ValidateBlobUploadChunkSize(opts.BlobUploadChunkSize); err != nil {
+		return "", err
+	}
 	if opts.SkipSBOM && opts.SBOMOut != "" {
 		return "", fmt.Errorf("cannot skip SBOM creation and specify an SBOM output directory")
 	}
@@ -137,14 +144,19 @@ func Create(ctx context.Context, packagePath string, output string, opts CreateO
 
 	var packageLocation string
 	if helpers.IsOCIURL(output) {
+		destination, err := ref.ParseNamespace(output)
+		if err != nil {
+			return "", fmt.Errorf("invalid publishing destination: %w", err)
+		}
 		pkg := pkgLayout.Definition()
-		ref, err := zoci.ReferenceFromMetadata(output, pkg)
+		ref, err := zoci.ReferenceFromMetadata(destination, pkg, zoci.ReferenceFromMetadataOptions{})
 		if err != nil {
 			return "", err
 		}
-		remote, err := zoci.NewRemote(ctx, ref.String(), oci.PlatformForArch(pkg.Build.Architecture), zoci.RemoteClientOptions{
-			RemoteOptions: opts.RemoteOptions,
-			RegistryTLS:   opts.DestinationRegistryTLS,
+		remote, err := zoci.NewRemote(ctx, ref, zoci.PlatformForArch(pkg.Build.Architecture), zoci.RemoteClientOptions{
+			RemoteOptions:       opts.RemoteOptions,
+			RegistryTLS:         opts.DestinationRegistryTLS,
+			BlobUploadChunkSize: opts.BlobUploadChunkSize,
 		})
 		if err != nil {
 			return "", err

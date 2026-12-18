@@ -30,11 +30,11 @@ func packageManifest(ctx context.Context, pkgLayout *layout.PackageLayout) (ocis
 	if err != nil {
 		return ocispec.Descriptor{}, ocispec.Manifest{}, fmt.Errorf("%w for package %q: %w", ErrResolvePackageManifest, packageName, err)
 	}
-	manifest, err := pkgLayout.Manifest()
+	manifest, err := pkgLayout.OCIManifest()
 	if err != nil {
 		return ocispec.Descriptor{}, ocispec.Manifest{}, fmt.Errorf("%w for package %q: %w", ErrReadPackageManifest, packageName, err)
 	}
-	return root, manifest.Manifest, nil
+	return root, *manifest, nil
 }
 
 func copyPackageManifest(ctx context.Context, pkgLayout *layout.PackageLayout, dst *udsoci.Store, root ocispec.Descriptor, manifest ocispec.Manifest) (ocispec.Descriptor, error) {

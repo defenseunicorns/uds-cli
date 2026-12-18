@@ -2556,6 +2556,46 @@ github.com/opencontainers/selinux/pkg/pwalkdir
 ## explicit; go 1.22
 github.com/openvex/go-vex/pkg/csaf
 github.com/openvex/go-vex/pkg/vex
+# github.com/oras-project/oras-go/v3 v3.1.0
+## explicit; go 1.26.0
+github.com/oras-project/oras-go/v3
+github.com/oras-project/oras-go/v3/content
+github.com/oras-project/oras-go/v3/content/cache
+github.com/oras-project/oras-go/v3/content/file
+github.com/oras-project/oras-go/v3/content/memory
+github.com/oras-project/oras-go/v3/content/oci
+github.com/oras-project/oras-go/v3/errdef
+github.com/oras-project/oras-go/v3/internal/authtype
+github.com/oras-project/oras-go/v3/internal/cas
+github.com/oras-project/oras-go/v3/internal/container/set
+github.com/oras-project/oras-go/v3/internal/descriptor
+github.com/oras-project/oras-go/v3/internal/docker
+github.com/oras-project/oras-go/v3/internal/fs/tarfs
+github.com/oras-project/oras-go/v3/internal/graph
+github.com/oras-project/oras-go/v3/internal/httputil
+github.com/oras-project/oras-go/v3/internal/ioutil
+github.com/oras-project/oras-go/v3/internal/manifestutil
+github.com/oras-project/oras-go/v3/internal/platform
+github.com/oras-project/oras-go/v3/internal/registryutil
+github.com/oras-project/oras-go/v3/internal/resolver
+github.com/oras-project/oras-go/v3/internal/spec
+github.com/oras-project/oras-go/v3/internal/status
+github.com/oras-project/oras-go/v3/internal/syncutil
+github.com/oras-project/oras-go/v3/registry
+github.com/oras-project/oras-go/v3/registry/remote
+github.com/oras-project/oras-go/v3/registry/remote/auth
+github.com/oras-project/oras-go/v3/registry/remote/credentials
+github.com/oras-project/oras-go/v3/registry/remote/credentials/internal/executer
+github.com/oras-project/oras-go/v3/registry/remote/credentials/trace
+github.com/oras-project/oras-go/v3/registry/remote/errcode
+github.com/oras-project/oras-go/v3/registry/remote/internal/configfile
+github.com/oras-project/oras-go/v3/registry/remote/internal/configpaths
+github.com/oras-project/oras-go/v3/registry/remote/internal/errutil
+github.com/oras-project/oras-go/v3/registry/remote/internal/ioutil
+github.com/oras-project/oras-go/v3/registry/remote/internal/urlutil
+github.com/oras-project/oras-go/v3/registry/remote/policy
+github.com/oras-project/oras-go/v3/registry/remote/properties
+github.com/oras-project/oras-go/v3/registry/remote/retry
 # github.com/otiai10/copy v1.14.1
 ## explicit; go 1.18
 github.com/otiai10/copy
@@ -3249,13 +3289,19 @@ github.com/yuin/gopher-lua/pm
 github.com/zalando/go-keyring
 github.com/zalando/go-keyring/internal/shellescape
 github.com/zalando/go-keyring/secret_service
-# github.com/zarf-dev/zarf v1.1.1
+# github.com/zarf-dev/zarf v1.2.0
 ## explicit; go 1.26.12
 github.com/zarf-dev/zarf/src/api
 github.com/zarf-dev/zarf/src/api/convert
 github.com/zarf-dev/zarf/src/api/v1alpha1
 github.com/zarf-dev/zarf/src/api/v1beta1
 github.com/zarf-dev/zarf/src/cmd
+github.com/zarf-dev/zarf/src/cmd/internal/buildversion
+github.com/zarf-dev/zarf/src/cmd/tools/helm
+github.com/zarf-dev/zarf/src/cmd/tools/k9s
+github.com/zarf-dev/zarf/src/cmd/tools/kubectl
+github.com/zarf-dev/zarf/src/cmd/tools/syft
+github.com/zarf-dev/zarf/src/cmd/tools/yq
 github.com/zarf-dev/zarf/src/config
 github.com/zarf-dev/zarf/src/config/lang
 github.com/zarf-dev/zarf/src/internal/agent
@@ -3267,9 +3313,11 @@ github.com/zarf-dev/zarf/src/internal/api/v1beta1
 github.com/zarf-dev/zarf/src/internal/checksum
 github.com/zarf-dev/zarf/src/internal/cli/selection
 github.com/zarf-dev/zarf/src/internal/dns
+github.com/zarf-dev/zarf/src/internal/format
 github.com/zarf-dev/zarf/src/internal/git
 github.com/zarf-dev/zarf/src/internal/gitea
 github.com/zarf-dev/zarf/src/internal/healthchecks
+github.com/zarf-dev/zarf/src/internal/ocicompat
 github.com/zarf-dev/zarf/src/internal/packager/helm
 github.com/zarf-dev/zarf/src/internal/packager/kustomize
 github.com/zarf-dev/zarf/src/internal/packager/requirements
@@ -3288,6 +3336,10 @@ github.com/zarf-dev/zarf/src/pkg/logger
 github.com/zarf-dev/zarf/src/pkg/message
 github.com/zarf-dev/zarf/src/pkg/oci
 github.com/zarf-dev/zarf/src/pkg/oci/cache
+github.com/zarf-dev/zarf/src/pkg/oci/ref
+github.com/zarf-dev/zarf/src/pkg/oci/spec
+github.com/zarf-dev/zarf/src/pkg/oci/v2
+github.com/zarf-dev/zarf/src/pkg/oci/v2/cache
 github.com/zarf-dev/zarf/src/pkg/ocischeme
 github.com/zarf-dev/zarf/src/pkg/packager
 github.com/zarf-dev/zarf/src/pkg/packager/actions
@@ -3307,6 +3359,7 @@ github.com/zarf-dev/zarf/src/pkg/value
 github.com/zarf-dev/zarf/src/pkg/variables
 github.com/zarf-dev/zarf/src/pkg/wait
 github.com/zarf-dev/zarf/src/pkg/zoci
+github.com/zarf-dev/zarf/src/pkg/zoci/v2
 github.com/zarf-dev/zarf/src/types
 # github.com/zclconf/go-cty v1.20.0
 ## explicit; go 1.25
@@ -4270,7 +4323,7 @@ k8s.io/apimachinery/third_party/forked/golang/reflect
 # k8s.io/apiserver v0.37.2
 ## explicit; go 1.26.0
 k8s.io/apiserver/pkg/endpoints/deprecation
-# k8s.io/cli-runtime v0.37.3
+# k8s.io/cli-runtime v0.37.4
 ## explicit; go 1.26.0
 k8s.io/cli-runtime/pkg/genericclioptions
 k8s.io/cli-runtime/pkg/genericiooptions
@@ -4639,11 +4692,11 @@ k8s.io/client-go/util/keyutil
 k8s.io/client-go/util/retry
 k8s.io/client-go/util/watchlist
 k8s.io/client-go/util/workqueue
-# k8s.io/component-base v0.37.3
+# k8s.io/component-base v0.37.4
 ## explicit; go 1.26.0
 k8s.io/component-base/cli/flag
 k8s.io/component-base/version
-# k8s.io/component-helpers v0.37.3
+# k8s.io/component-helpers v0.37.4
 ## explicit; go 1.26.0
 k8s.io/component-helpers/auth/rbac/reconciliation
 k8s.io/component-helpers/auth/rbac/validation
@@ -4677,7 +4730,7 @@ k8s.io/kube-openapi/pkg/util
 k8s.io/kube-openapi/pkg/util/proto
 k8s.io/kube-openapi/pkg/util/proto/validation
 k8s.io/kube-openapi/pkg/validation/spec
-# k8s.io/kubectl v0.37.3
+# k8s.io/kubectl v0.37.4
 ## explicit; go 1.26.0
 k8s.io/kubectl/pkg/apps
 k8s.io/kubectl/pkg/cmd
@@ -4761,7 +4814,7 @@ k8s.io/kubectl/pkg/util/storage
 k8s.io/kubectl/pkg/util/templates
 k8s.io/kubectl/pkg/util/term
 k8s.io/kubectl/pkg/validation
-# k8s.io/metrics v0.37.3
+# k8s.io/metrics v0.37.4
 ## explicit; go 1.26.0
 k8s.io/metrics/pkg/apis/metrics
 k8s.io/metrics/pkg/apis/metrics/v1
