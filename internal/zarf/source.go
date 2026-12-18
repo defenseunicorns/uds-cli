@@ -15,10 +15,10 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/zarf-dev/zarf/src/api"
-	"github.com/zarf-dev/zarf/src/pkg/oci"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	legacyzoci "github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // The package copy path uses the ORAS v2 SDK.
+	"github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	"oras.land/oras-go/v2/content"
 )
 
@@ -48,8 +48,7 @@ type remoteSource struct {
 	resolvedRoot *ocispec.Descriptor
 }
 type resolvedLayers struct {
-	remote    *zoci.Remote
-	root      *oci.Manifest
+	remote    *legacyzoci.Remote
 	rootDesc  ocispec.Descriptor
 	layers    []ocispec.Descriptor
 	isPartial bool
@@ -60,7 +59,7 @@ type layerIdentity struct {
 }
 
 // NewPackageSource returns a PackageSource for the given source string.
-// OCI references use zoci.NewRemote; everything else is treated as a local
+// OCI references use the Zarf registry client; everything else is treated as a local
 // path resolved against bundleDir.
 // streams carries the leveled logger used for ingest/pull diagnostics.
 func NewPackageSource(source string, opts bundleinternal.ConfigOptions, bundleDir string, streams iostreams.IOStreams) PackageSource {
@@ -89,7 +88,7 @@ func isZarfPackage(dir string) bool {
 
 // selectZarfLayers asks Zarf to select the complete package graph for the
 // requested components before any package content is copied.
-func selectZarfLayers(ctx context.Context, root *oci.Manifest, fetcher content.Fetcher, filter filters.ComponentFilterStrategy) ([]ocispec.Descriptor, bool, error) {
+func selectZarfLayers(ctx context.Context, root *ocispec.Manifest, fetcher content.Fetcher, filter filters.ComponentFilterStrategy) ([]ocispec.Descriptor, bool, error) {
 	filteredPackage, componentCount, err := filteredPackageDefinition(ctx, root, fetcher, filter)
 	if err != nil {
 		return nil, false, err
@@ -106,8 +105,8 @@ func selectZarfLayers(ctx context.Context, root *oci.Manifest, fetcher content.F
 }
 
 // filteredPackageDefinition reads only zarf.yaml and applies the deployment component filter.
-func filteredPackageDefinition(ctx context.Context, root *oci.Manifest, fetcher content.Fetcher, filter filters.ComponentFilterStrategy) (api.Package, int, error) {
-	pkg, err := zoci.FetchZarfYAML(ctx, root, fetcher)
+func filteredPackageDefinition(ctx context.Context, root *ocispec.Manifest, fetcher content.Fetcher, filter filters.ComponentFilterStrategy) (api.Package, int, error) {
+	pkg, err := zoci.FetchPackageDefinition(ctx, root, fetcher)
 	if err != nil {
 		return api.Package{}, 0, fmt.Errorf("fetching zarf.yaml: %w: %w", ErrFetchPackageMetadata, err)
 	}

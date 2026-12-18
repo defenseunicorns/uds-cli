@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	packageoci "github.com/defenseunicorns/pkg/oci"
 	bundleinternal "github.com/defenseunicorns/uds-cli/internal/bundle"
 	"github.com/defenseunicorns/uds-cli/internal/logger"
 	udsoci "github.com/defenseunicorns/uds-cli/internal/oci"
@@ -25,7 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // The registry fixture exercises the ORAS v2 SDK used by UDS.
+	zociv2 "github.com/zarf-dev/zarf/src/pkg/zoci/v2"
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 	"oras.land/oras-go/v2/errdef"
 )
@@ -41,7 +41,7 @@ func TestRemoteSourceIngestionReportsPackagePull(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, pkgLayout.Cleanup()) })
 
 	ref := strings.TrimPrefix(server.URL, "http://") + "/test/progress:1.0.0"
-	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: "amd64", OS: packageoci.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: true}})
+	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: "amd64", OS: zociv2.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: true}})
 	require.NoError(t, err)
 	_, err = remote.PushPackage(t.Context(), pkgLayout, zoci.PublishOptions{OCIConcurrency: 1})
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestRemoteSourceVerifyAndIngestFilteredRegistryPackage(t *testing.T) {
 	defer func() { require.NoError(t, pkgLayout.Cleanup()) }()
 
 	ref := strings.TrimPrefix(server.URL, "http://") + "/test/filtered:1.0.0"
-	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: "amd64", OS: packageoci.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: true}})
+	remote, err := zoci.NewRemote(t.Context(), ref, ocispec.Platform{Architecture: "amd64", OS: zociv2.MultiOS}, zoci.RemoteClientOptions{RemoteOptions: zarfTypes.RemoteOptions{PlainHTTP: true}})
 	require.NoError(t, err)
 	_, err = remote.PushPackage(t.Context(), pkgLayout, zoci.PublishOptions{Retries: 1, OCIConcurrency: 1})
 	require.NoError(t, err)

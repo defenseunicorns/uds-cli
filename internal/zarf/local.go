@@ -215,7 +215,7 @@ func (s *localSource) ingestPackageLayout(ctx context.Context, pkgLayout *layout
 	if err := validatePackageFileChecksums(pkgLayout.Definition()); err != nil {
 		return nil, fmt.Errorf("validating package %q for ingestion: %w", s.path, err)
 	}
-	root, err := pkgLayout.Manifest()
+	root, err := pkgLayout.OCIManifest()
 	if err != nil {
 		return nil, fmt.Errorf("%w from %q: %w", ErrReadCanonicalManifest, s.path, err)
 	}

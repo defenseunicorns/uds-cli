@@ -18,7 +18,7 @@ import (
 	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Verify Legacy v1alpha1 package compatibility.
 	"github.com/zarf-dev/zarf/src/api/v1beta1"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
 	"oras.land/oras-go/v2/registry/remote/auth"
 )

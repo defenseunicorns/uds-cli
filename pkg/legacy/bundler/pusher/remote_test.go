@@ -12,8 +12,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/registry"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
+	"github.com/zarf-dev/zarf/src/pkg/zoci"        //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 	"oras.land/oras-go/v2/content"
 )

@@ -20,9 +20,9 @@ import (
 	"github.com/zarf-dev/zarf/src/api"
 	"github.com/zarf-dev/zarf/src/api/v1alpha1" //nolint:staticcheck // Legacy bundling supports the v1alpha1 resource layout.
 	"github.com/zarf-dev/zarf/src/api/v1beta1"
-	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	"github.com/zarf-dev/zarf/src/pkg/zoci"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Preserve the Legacy ORAS v2 integration.
 	zarfTypes "github.com/zarf-dev/zarf/src/types"
 )
 
