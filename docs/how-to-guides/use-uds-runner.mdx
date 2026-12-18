@@ -120,6 +120,10 @@ UDS CLI ships with a vendored build of [maru-runner](https://github.com/defenseu
 
 </Steps>
 
+## Wait for Kubernetes resources
+
+A `wait.cluster` action with no `condition` waits for the resource to reconcile. Set `condition: Exists` if the task can proceed as soon as the resource is present.
+
 ## Verification
 
 List tasks defined in your `tasks.yaml`:

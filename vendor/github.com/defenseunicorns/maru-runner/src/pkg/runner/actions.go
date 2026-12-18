@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,82 +108,58 @@ func getUniqueTaskActions(actions []types.Action) []types.Action {
 // RunAction executes a specific action command, either wait or cmd. It handles variable loading environment variables and manages retries and timeouts
 func RunAction[T any](action *types.BaseAction[T], envFilePath string, variableConfig *variables.VariableConfig[T], dryRun bool) error {
 	var (
-		ctx        context.Context
-		cancel     context.CancelFunc
-		cmdEscaped string
-		out        string
-		err        error
-
-		cmd = action.Cmd
+		ctx    context.Context
+		cancel context.CancelFunc
+		out    string
+		err    error
 	)
 
-	// If the action is a wait, convert it to a command.
+	preview := action.Cmd
 	if action.Wait != nil {
-		// If the wait has no timeout, set a default of 5 minutes.
-		if action.MaxTotalSeconds == nil {
-			fiveMin := 300
-			action.MaxTotalSeconds = &fiveMin
-		}
-
-		// Convert the wait to a command.
-		if cmd, err = convertWaitToCmd(*action.Wait, action.MaxTotalSeconds); err != nil {
+		if preview, err = describeWait(*action.Wait); err != nil {
 			return err
 		}
-
-		// Mute the output because it will be noisy.
-		t := true
-		action.Mute = &t
-
-		// Set the max retries to 0.
-		z := 0
-		action.MaxRetries = &z
-
-		// Not used for wait actions.
-		d := ""
-		action.Dir = &d
-		action.Env = []string{}
-		action.SetVariables = []variables.Variable[T]{}
 	}
 
-	if action.Description != "" {
-		cmdEscaped = action.Description
-	} else {
-		cmdEscaped = helpers.Truncate(cmd, 60, false)
+	label := action.Description
+	if label == "" {
+		label = helpers.Truncate(preview, 60, false)
 	}
 
-	// if this is a dry run, print the command that would run and return
+	// A dry run previews the action without running a command or probing a wait target.
 	if dryRun {
-		message.SLog.Info(fmt.Sprintf("Dry-running %q", cmdEscaped))
-		fmt.Println(cmd)
+		message.SLog.Info(fmt.Sprintf("Dry-running %q", label))
+		fmt.Println(preview)
 		return nil
 	}
 
-	// load the contents of the env file into the Action
+	var fileEnv []string
 	if envFilePath != "" {
 		envFilePath := filepath.Join(filepath.Dir(config.TaskFileLocation), envFilePath)
 		envFileContents, err := os.ReadFile(envFilePath)
 		if err != nil {
 			return err
 		}
-		action.Env = append(action.Env, strings.Split(string(envFileContents), "\n")...)
+		fileEnv = strings.Split(string(envFileContents), "\n")
+	}
+	// Apply envPath after action env, without changing the action.
+	effectiveAction := *action
+	effectiveAction.Env = slices.Concat(action.Env, fileEnv)
+	vars := variableConfig.GetSetVariables()
+	cfg := GetBaseActionCfg(types.ActionDefaults{}, effectiveAction, vars)
+	for i := range cfg.Env {
+		cfg.Env[i] = utils.TemplateString(vars, cfg.Env[i])
+	}
+	if action.Wait != nil {
+		return runWait(*action.Wait, label, action.MaxTotalSeconds, cfg.Env)
 	}
 
-	spinner := message.NewProgressSpinner("Running %q", cmdEscaped)
+	spinner := message.NewProgressSpinner("Running %q", label)
 
-	cfg := GetBaseActionCfg(types.ActionDefaults{}, *action, variableConfig.GetSetVariables())
-
-	if cmd = exec.MutateCommand(cmd, cfg.Shell); err != nil {
-		message.SLog.Debug(err.Error())
-		spinner.Failf("Error mutating command: %q", cmdEscaped)
-	}
+	cmd := exec.MutateCommand(action.Cmd, cfg.Shell)
 
 	// Template dir string
-	cfg.Dir = utils.TemplateString(variableConfig.GetSetVariables(), cfg.Dir)
-
-	// Template env strings
-	for idx := range cfg.Env {
-		cfg.Env[idx] = utils.TemplateString(variableConfig.GetSetVariables(), cfg.Env[idx])
-	}
+	cfg.Dir = utils.TemplateString(vars, cfg.Dir)
 
 	duration := time.Duration(cfg.MaxTotalSeconds) * time.Second
 	timeout := time.After(duration)
@@ -210,12 +187,7 @@ retryLoop:
 				}
 			}
 
-			// If the action has a wait, change the spinner message to reflect that on success.
-			if action.Wait != nil {
-				spinner.Successf("Wait for %q succeeded", cmdEscaped)
-			} else {
-				spinner.Successf("Completed %q", cmdEscaped)
-			}
+			spinner.Successf("Completed %q", label)
 
 			// If the command ran successfully, continue to the next action.
 			return nil
@@ -223,7 +195,7 @@ retryLoop:
 
 		// If no timeout is set, run the command and return or continue retrying.
 		if cfg.MaxTotalSeconds < 1 {
-			spinner.Updatef("Waiting for \"%s\" (no timeout)", cmdEscaped)
+			spinner.Updatef("Waiting for \"%s\" (no timeout)", label)
 			if err := tryCmd(context.TODO()); err != nil {
 				continue
 			}
@@ -232,7 +204,7 @@ retryLoop:
 		}
 
 		// Run the command on repeat until success or timeout.
-		spinner.Updatef("Waiting for \"%s\" (timeout: %ds)", cmdEscaped, cfg.MaxTotalSeconds)
+		spinner.Updatef("Waiting for \"%s\" (timeout: %ds)", label, cfg.MaxTotalSeconds)
 		select {
 		// On timeout break the loop to abort.
 		case <-timeout:
@@ -253,11 +225,11 @@ retryLoop:
 	select {
 	case <-timeout:
 		// If we reached this point, the timeout was reached.
-		return fmt.Errorf("command \"%s\" timed out after %d seconds", cmdEscaped, cfg.MaxTotalSeconds)
+		return fmt.Errorf("command \"%s\" timed out after %d seconds", label, cfg.MaxTotalSeconds)
 
 	default:
 		// If we reached this point, the retry limit was reached.
-		return fmt.Errorf("command \"%s\" failed after %d retries", cmdEscaped, cfg.MaxRetries)
+		return fmt.Errorf("command \"%s\" failed after %d retries", label, cfg.MaxRetries)
 	}
 }
 
@@ -323,55 +295,6 @@ func ExecAction(ctx context.Context, cfg types.ActionDefaults, cmd string, shell
 	}
 
 	return out, err
-}
-
-// TODO: (@WSTARR) - this is broken in Maru right now - this should not shell to Kubectl and instead should internally talk to a cluster
-// convertWaitToCmd will return the wait command if it exists, otherwise it will return the original command.
-func convertWaitToCmd(wait types.ActionWait, timeout *int) (string, error) {
-	// Build the timeout string.
-	timeoutString := fmt.Sprintf("--timeout %ds", *timeout)
-
-	// If the action has a wait, build a cmd from that instead.
-	cluster := wait.Cluster
-	if cluster != nil {
-		ns := cluster.Namespace
-		if ns != "" {
-			ns = fmt.Sprintf("-n %s", ns)
-		}
-
-		// Build a call to the zarf wait-for command (uses system Zarf)
-		cmd := fmt.Sprintf("zarf tools wait-for %s %s %s %s %s",
-			cluster.Kind, cluster.Identifier, cluster.Condition, ns, timeoutString)
-
-		// config.CmdPrefix is set when vendoring both the runner and Zarf
-		if config.CmdPrefix != "" {
-			cmd = fmt.Sprintf("./%s %s", config.CmdPrefix, cmd)
-		}
-		return cmd, nil
-	}
-
-	network := wait.Network
-	if network != nil {
-		// Make sure the protocol is lower case.
-		network.Protocol = strings.ToLower(network.Protocol)
-
-		// If the protocol is http and no code is set, default to 200.
-		if strings.HasPrefix(network.Protocol, "http") && network.Code == 0 {
-			network.Code = 200
-		}
-
-		// Build a call to the zarf wait-for command (uses system Zarf)
-		cmd := fmt.Sprintf("zarf tools wait-for %s %s %d %s",
-			network.Protocol, network.Address, network.Code, timeoutString)
-
-		// config.CmdPrefix is set when vendoring both the runner and Zarf
-		if config.CmdPrefix != "" {
-			cmd = fmt.Sprintf("./%s %s", config.CmdPrefix, cmd)
-		}
-		return cmd, nil
-	}
-
-	return "", fmt.Errorf("wait action is missing a cluster or network")
 }
 
 // validateActionableTaskCall validates a tasks "withs" and inputs

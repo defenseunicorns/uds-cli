@@ -1,4 +1,4 @@
-// Copyright 2024 Defense Unicorns
+// Copyright 2024-2026 Defense Unicorns
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Defense-Unicorns-Commercial
 
 package cmd
@@ -61,7 +61,6 @@ func NewRunCommand() *cobra.Command {
 }
 
 func configureRunnerEnvironment() {
-	runnerConfig.CmdPrefix = "uds"
 	runnerConfig.VendorPrefix = "UDS"
 
 	// Maru uses the MARU_ prefix, so add the UDS controls it inherits.
