@@ -15,10 +15,10 @@ import (
 	"github.com/defenseunicorns/uds-cli/pkg/iostreams"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/zarf-dev/zarf/src/api"
+	zarfoci "github.com/zarf-dev/zarf/src/pkg/oci" //nolint:staticcheck // The legacy Zarf layer helpers require this manifest type.
 	"github.com/zarf-dev/zarf/src/pkg/packager/filters"
 	"github.com/zarf-dev/zarf/src/pkg/packager/layout"
-	legacyzoci "github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // The package copy path uses the ORAS v2 SDK.
-	"github.com/zarf-dev/zarf/src/pkg/zoci/v2"
+	"github.com/zarf-dev/zarf/src/pkg/zoci" //nolint:staticcheck // Package reads and copies use the ORAS v2 SDK.
 	"oras.land/oras-go/v2/content"
 )
 
@@ -48,7 +48,7 @@ type remoteSource struct {
 	resolvedRoot *ocispec.Descriptor
 }
 type resolvedLayers struct {
-	remote    *legacyzoci.Remote
+	remote    *zoci.Remote
 	rootDesc  ocispec.Descriptor
 	layers    []ocispec.Descriptor
 	isPartial bool
@@ -97,7 +97,7 @@ func selectZarfLayers(ctx context.Context, root *ocispec.Manifest, fetcher conte
 	components := pkg.Components
 	selection := zoci.AllLayerSelection()
 	selection.RequestedComponents = append([]api.Component{}, components...)
-	layers, err := zoci.AssembleLayers(ctx, root, fetcher, selection)
+	layers, err := zoci.AssembleLayers(ctx, &zarfoci.Manifest{Manifest: *root}, fetcher, selection)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w for package %q: %w", ErrAssemblePackageLayers, pkg.Metadata.Name, err)
 	}
@@ -106,7 +106,7 @@ func selectZarfLayers(ctx context.Context, root *ocispec.Manifest, fetcher conte
 
 // filteredPackageDefinition reads only zarf.yaml and applies the deployment component filter.
 func filteredPackageDefinition(ctx context.Context, root *ocispec.Manifest, fetcher content.Fetcher, filter filters.ComponentFilterStrategy) (api.Package, int, error) {
-	pkg, err := zoci.FetchPackageDefinition(ctx, root, fetcher)
+	pkg, err := zoci.FetchZarfYAML(ctx, &zarfoci.Manifest{Manifest: *root}, fetcher)
 	if err != nil {
 		return api.Package{}, 0, fmt.Errorf("fetching zarf.yaml: %w: %w", ErrFetchPackageMetadata, err)
 	}
