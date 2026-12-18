@@ -114,10 +114,11 @@
         },
         "condition": {
           "type": "string",
-          "description": "The condition or jsonpath state to wait for; defaults to exist",
+          "description": "The condition or JSONPath comparison to wait for; defaults to waiting for the resource to be reconciled. Use Exists to wait only for presence.",
           "examples": [
             "Ready",
-            "Available"
+            "Available",
+            "Exists"
           ]
         }
       },

@@ -43,7 +43,7 @@ type ActionWaitCluster struct {
 	Kind       string `json:"kind"                jsonschema:"description=The kind of resource to wait for,example=Pod,example=Deployment)"`
 	Identifier string `json:"name"                jsonschema:"description=The name of the resource or selector to wait for,example=podinfo,example=app&#61;podinfo"`
 	Namespace  string `json:"namespace,omitempty" jsonschema:"description=The namespace of the resource to wait for"`
-	Condition  string `json:"condition,omitempty" jsonschema:"description=The condition or jsonpath state to wait for; defaults to exist, a special condition that will wait for the resource to exist,example=Ready,example=Available,'{.status.availableReplicas}'=23"`
+	Condition  string `json:"condition,omitempty" jsonschema:"description=The condition or JSONPath comparison to wait for; defaults to waiting for the resource to be reconciled. Use Exists to wait only for presence.,example=Ready,example=Available,example=Exists"`
 }
 
 // ActionWaitNetwork specifies a condition to wait for before continuing
