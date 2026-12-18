@@ -279,7 +279,6 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 	// Zarf cannot mask Package Values; redact Helm's global logs and discard Zarf's context logs.
 	// Remove these workarounds once the upstream fix covers both paths and the canary tests pass without them.
 	// https://github.com/zarf-dev/zarf/issues/5658
-	redactor := newBackendLogRedactor(ctx, opts.Config)
 	backendLog := logger.Bind(iostreams.New(nil, nil, io.Discard), opts.Config.Options.LogLevel)
 	ctx = newZarfLoggerContext(ctx, backendLog)
 
@@ -369,6 +368,7 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 
 	log.Info("deploying zarf package to cluster", "name", pkg.Name)
 
+	redactor := newBackendLogRedactor(ctx, opts)
 	hooks := opts.PackageDeployHooks.withDefaults()
 	if err := hooks.PreDeploy(ctx, pkg, pkgLayout, &deployOpts, &opts); err != nil {
 		return fmt.Errorf("pre-deploy package %q: %w: %w", pkg.Name, ErrPackageHook, err)
@@ -390,11 +390,11 @@ func (d *ZarfDeployer) DeployPackage(ctx context.Context, pkg *spec.Package, opt
 			})
 		}
 	}
-	err = redactor.Run(func() error {
+	err = redactor.Run(opts.Config.SensitiveVariables, pkgLayout.Definition(), deployOpts.SetVariables, func() error {
 		return deploy(ctx, pkgLayout, &deployOpts, opts.IsPartial)
 	})
 	if err != nil {
-		return fmt.Errorf("package %q: %w", pkg.Name, redactError(err, ErrDeployPackage))
+		return fmt.Errorf("package %q: %w", pkg.Name, err)
 	}
 
 	if err := hooks.PostDeploy(ctx, pkg); err != nil {

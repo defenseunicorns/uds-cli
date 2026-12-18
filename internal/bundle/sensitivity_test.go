@@ -14,6 +14,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSensitiveValuesIncludesTypedLeavesAndFlattenedNumbers(t *testing.T) {
+	variables := Variables{
+		"tokens": []map[string]string{{"key": "map-secret"}},
+		"users":  map[string][]string{"names": {"slice-secret"}},
+		"pin":    float64(12345678),
+	}
+	values := variables.SensitiveValues(map[string]bool{"tokens": true, "users": true, "pin": true})
+	assert.ElementsMatch(t, []string{"map-secret", "slice-secret", "1.2345678e+07", variables.Flatten()["PIN"]}, values)
+}
+
 func TestSensitiveBundleRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, BundleFileName)

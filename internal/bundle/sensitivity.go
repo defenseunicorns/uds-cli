@@ -6,6 +6,8 @@ package bundle
 import (
 	"bytes"
 	"fmt"
+	"reflect"
+	"strconv"
 
 	"github.com/defenseunicorns/uds-cli/internal/redact"
 	"github.com/hashicorp/hcl/v2"
@@ -129,30 +131,64 @@ func (e decodedExpression) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnosti
 
 // SensitiveValues returns the scalar values of marked variables after all overrides.
 func (variables Variables) SensitiveValues(names map[string]bool) []string {
-	var secrets []string
-	var collect func(any)
-	collect = func(value any) {
-		switch v := value.(type) {
-		case Variables:
-			for _, child := range v {
-				collect(child)
-			}
-		case []any:
-			for _, child := range v {
-				collect(child)
-			}
-		case nil:
-		default:
-			// An empty search pattern would match every position in a message.
-			if text := fmt.Sprint(v); text != "" {
-				secrets = append(secrets, text)
-			}
-		}
-	}
+	secrets := make([]string, 0, len(names))
 	for name, sensitive := range names {
 		if sensitive {
-			collect(variables[name])
+			secrets = appendSensitiveValues(secrets, variables[name])
 		}
 	}
 	return secrets
+}
+
+// Go callers can supply typed collections that templates traverse before deployment.
+func appendSensitiveValues(dst []string, value any) []string {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return dst
+	case reflect.Map, reflect.Slice, reflect.Array:
+		for _, child := range v.Seq2() {
+			dst = appendSensitiveValues(dst, child.Interface())
+		}
+		return dst
+	default:
+		return appendScalarValues(dst, value)
+	}
+}
+
+// appendScalarValues appends non-empty renderings of one scalar for templates and Flatten.
+//
+// Currently, [int], [float64], [string], and [bool] are handled explicitly. All
+// other types are formatted with [fmt.Sprint].
+func appendScalarValues(dst []string, value any) []string {
+	switch v := value.(type) {
+	case int:
+		return append(dst, strconv.Itoa(v))
+
+	case float64:
+		text := fmt.Sprint(v)
+		dst = append(dst, text)
+		if fixed := strconv.FormatFloat(v, 'f', -1, 64); fixed != text {
+			dst = append(dst, fixed)
+		}
+		return dst
+
+	case string:
+		if v != "" {
+			dst = append(dst, v)
+		}
+		return dst
+
+	case bool:
+		if v {
+			return append(dst, "true")
+		}
+		return append(dst, "false")
+
+	default:
+		if text := fmt.Sprint(v); text != "" {
+			dst = append(dst, text)
+		}
+		return dst
+	}
 }
