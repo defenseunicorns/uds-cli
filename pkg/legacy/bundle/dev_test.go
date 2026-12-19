@@ -4,6 +4,8 @@
 package bundle
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/config"
 	"github.com/defenseunicorns/uds-cli/pkg/legacy/types"
+	"github.com/defenseunicorns/uds-cli/pkg/legacy/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,4 +33,44 @@ func TestCreateZarfPkgsUsesBundleArchitecture(t *testing.T) {
 	require.NoError(t, b.CreateZarfPkgs())
 	require.FileExists(t, filepath.Join(dir, "zarf-package-app-"+arch+"-1.0.0.tar.zst"))
 	require.Equal(t, originalArgs, os.Args)
+}
+
+func TestCreateMarksDevBundleName(t *testing.T) {
+	originalDev := config.Dev
+	originalConfirm := config.CommonOptions.Confirm
+	t.Cleanup(func() {
+		config.Dev = originalDev
+		config.CommonOptions.Confirm = originalConfirm
+	})
+	config.CommonOptions.Confirm = true
+
+	tests := []struct {
+		name     string
+		dev      bool
+		flagName string
+		want     string
+	}{
+		{name: "release name", want: "example"},
+		{name: "dev suffix", dev: true, want: "example-dev"},
+		{name: "dev suffix after name flag", dev: true, flagName: "custom", want: "custom-dev"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.Dev = tt.dev
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "uds-bundle.yaml"), []byte("kind: UDSBundle\nmetadata:\n  name: example\n  version: 0.0.1\n"), 0o600))
+			b := Bundle{cfg: &types.BundleConfig{CreateOpts: types.BundleCreateOptions{
+				SourceDirectory: dir,
+				BundleFile:      "uds-bundle.yaml",
+				Name:            tt.flagName,
+			}}}
+			require.Error(t, b.Create(context.Background()))
+			require.Equal(t, tt.want, b.bundle.Metadata.Name)
+			b.SetDeploySource(dir)
+			filename := fmt.Sprintf("uds-bundle-%s-%s-%s.tar.zst", tt.want, b.bundle.Metadata.Architecture, b.bundle.Metadata.Version)
+			require.Equal(t, filepath.Join(dir, filename), b.cfg.DeployOpts.Source)
+			require.NoError(t, os.WriteFile(b.cfg.DeployOpts.Source, nil, 0o600))
+			require.True(t, utils.IsValidTarballPath(b.cfg.DeployOpts.Source))
+		})
+	}
 }
