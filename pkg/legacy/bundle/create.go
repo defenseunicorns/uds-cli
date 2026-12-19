@@ -36,6 +36,9 @@ func (b *Bundle) Create(ctx context.Context) error {
 	if b.cfg.CreateOpts.Version != "" {
 		b.bundle.Metadata.Version = b.cfg.CreateOpts.Version
 	}
+	if config.Dev {
+		b.bundle.Metadata.Name += "-dev"
+	}
 
 	// Populate values from valuesFiles if provided
 	if err := b.processValuesFiles(); err != nil {
