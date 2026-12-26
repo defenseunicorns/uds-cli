@@ -12,11 +12,11 @@ components:
     required: true
     charts:
       - name: podinfo
-        version: 7.0.0
+        version: v7.1.0
         namespace: podinfo
         url: https://github.com/stefanprodan/podinfo.git
         gitPath: charts/podinfo
         valuesFiles:
           - ./podinfo-values.yaml
     images:
-      - ghcr.io/stefanprodan/podinfo:7.0.0
+      - ghcr.io/stefanprodan/podinfo:7.1.0
