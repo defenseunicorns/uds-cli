@@ -1,6 +1,6 @@
 dependencies:
 - name: podinfo
   repository: https://stefanprodan.github.io/podinfo
-  version: 7.0.0
-digest: sha256:361267e7f124c5fc2b5e7d25f519625eab4c2afa1e26c13a7927a82aca30ed1a
-generated: "2026-12-07T19:48:29.020286653Z"
+  version: 7.1.0
+digest: sha256:f8b9f0af9d9c4406a1b8a9d23d8e576e4dd172776a85c3afee0046aa07d3ae66
+generated: "2026-12-26T12:07:42.966466058Z"
