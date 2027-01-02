@@ -24,7 +24,7 @@ components:
         namespace: prometheus
     images:
       # again, not bundled, we just need a unique name to test that it doesn't get bundled
-      - ghcr.io/kiwix/kiwix-serve:3.8.2
+      - ghcr.io/kiwix/kiwix-serve:4.0.0
   - name: deploy
     required: true
     charts:
